@@ -1,11 +1,27 @@
 # mutter-rt
 
-A fork of GNOME's [mutter](https://gitlab.gnome.org/GNOME/mutter) in
-which compositing gets the main thread to itself, at the refresh rate of
-every output (240 Hz and above). GNOME's UI (gnome-shell's JavaScript,
-garbage collection, St widgets, the panel, the overview, extensions) runs
-in a process of its own, so nothing it does can delay an application's
-frame.
+**Real-time GNOME. Stock mutter runs GNOME Shell's JavaScript and its
+garbage collector on the same thread that composites your screen, so the
+desktop is slow, janky and unpredictable whenever the shell does
+something. mutter-rt takes the shell off that thread: compositing is real
+time, fast and predictable, with the same Ubuntu GNOME desktop and the
+same UX.**
+
+| | Stock mutter | mutter-rt |
+|---|---|---|
+| Who runs on the compositor's thread | Compositing **and** gnome-shell's JavaScript, its GC, the overview, every extension | Compositing only, at real-time priority |
+| A 17-50 ms GC or a 100 ms app grid build in the shell | Every window freezes for that long | Applications do not notice |
+| Shell hangs or crashes | The whole desktop freezes or the session dies | Applications keep running; the shell restarts |
+| Dropped frames, 240 Hz, 40 s | 3..33 | **0** |
+| Missed refreshes, 240 Hz, 40 s | 5..67 | **1** (firmware, see below) |
+| Frame timing jitter (presentation feedback p99) | 1.1..1.5 ms | **0.21..0.26 ms**, 5× tighter |
+| Desktop | Ubuntu's GNOME Shell | The same Ubuntu GNOME Shell, unmodified, with its extensions |
+
+mutter-rt is a fork of GNOME's
+[mutter](https://gitlab.gnome.org/GNOME/mutter). gnome-shell runs in a
+process of its own and draws the panel, dock, overview and popups as GPU
+layers. The compositor (the *core*) has no JavaScript at all and puts
+applications' frames on screen on time, whatever the shell is doing.
 
 Status: v0.1.0, experimental. It is used for the headless desktop
 sessions of the [unreal-rdp](https://github.com/alfishe/unreal-rdp)
@@ -17,26 +33,18 @@ its `debian/` and patches). The library keeps its name and ABI
 (`libmutter-14`), so the system's gnome-shell 46 runs on top of it
 unmodified.
 
-## Works best together
+## What you get
 
-mutter-rt is one of three projects:
+| | Why it matters | How |
+|---|---|---|
+| **The shell cannot stall your applications** | A GC, an overview animation, the app grid or a slow extension no longer freezes every window. | gnome-shell runs in its own process. Applications connect to a core compositor with no JavaScript at all. |
+| **Applications survive a hung or crashed shell** | Shell stopped for 10 s, or killed: 0 missed refreshes, input keeps working. The core restarts the shell. | Input goes straight to the focused application. The shell draws only the panel, dock, overview and popups, into GPU layers that the core composes. |
+| **Every frame at 240 Hz, on time** | High refresh rates deliver every frame, and applications and screen casting learn exactly when a frame was shown, so their own pacing works. | A real-time compositor thread (RTKit), microsecond vblank timers, one frame per vblank instead of triple buffering that discards frames. |
+| **Same Ubuntu GNOME, same extensions** | Nothing to relearn or reconfigure. | The system's gnome-shell runs unmodified on a state mirror of the core's windows. |
+| **Low overhead** | About 2 % of a CPU for the core, ~0 % for an idle shell. No copy of window content that stock does not make. | The shell's layers are DMA-BUFs filled on the GPU. Shared-memory client buffers are uploaded off the main thread. |
+| **Every change switchable** | A/B against stock behaviour on the same machine, without rebuilding. | One environment variable per change. Off means stock mutter. |
 
-| Project | Role |
-|---|---|
-| [unreal-rdp](https://github.com/alfishe/unreal-rdp) | The RDP server for GNOME on Wayland (Linux) |
-| [unreal-rdp-client](https://github.com/alfishe/unreal-rdp-client) | The RDP client, `urdpc` (macOS, Linux, Windows) |
-| [mutter-rt](https://github.com/alfishe/mutter-rt) | The compositor for the server's headless sessions: applications keep every frame while GNOME's UI stalls (Linux) |
-
-Today mutter-rt runs the headless desktop sessions of unreal-rdp. The
-server streams a desktop in which GNOME's UI cannot delay an application's
-frame. urdpc on the other end shows those frames on its display's refresh,
-with the server's monitor matched to that refresh.
-
-Installing the server side on Ubuntu 24.04 LTS (the only supported
-release for now), with or without mutter-rt:
-[install-ubuntu-24.04.md](https://github.com/alfishe/unreal-rdp/blob/main/docs/user/install-ubuntu-24.04.md).
-
-## The problem
+## Why stock GNOME drops frames
 
 In stock GNOME, one main thread runs everything: the Wayland protocol,
 window management, the frame clock, painting, screen casting, and
@@ -47,21 +55,30 @@ output gets a new picture. At 60 Hz that is a few dropped frames. At
 240 Hz, or in a remote desktop stream, it is a visible jerk whenever the
 shell does anything.
 
-## Goals
+## Benchmarks
 
-Two classes of pictures:
+Measured on a GTX 980 Ti with a 240 Hz virtual monitor, 40 s runs of an
+application that draws every refresh (`tools/verification/rt-test`,
+reproducible with `check.sh`):
 
-- **Applications are hard real time.** Their windows, content and input
-  must not be delayed by anything GNOME's UI does or fails to do: not a
-  slow script, not a GC, not a hung or crashed UI process. Every output
-  gets a new picture every refresh, and an application's buffer reaches
-  the screen (or the screen cast) in the next refresh after its commit.
-- **Desktop decorations are best effort.** The panel, dock, overview,
-  notifications and window effects may drop frames or freeze while the
-  UI stalls. They keep GNOME's look and behaviour.
+| | Discarded frames | Missed refreshes | Presentation feedback p99 |
+|---|---|---|---|
+| stock mutter: GLib timer, triple buffering | 3..33 | 5..67 | 1.1..1.5 ms |
+| mutter-rt, real-time main thread | **0** | **1** | **0.21..0.26 ms** |
 
-Every part can be switched off at run time with an environment variable.
-Off means stock mutter behaviour.
+- *Discarded*: frames the application drew that never reached the
+  screen. *Missed*: refreshes with no new picture. Either one is a visible
+  hitch.
+- With the shell drawing, then stopped (SIGSTOP) for 10 s, continued and
+  killed: no application frame discarded, and no missed refresh while the
+  shell was stopped, continued or killed. In stock GNOME a stopped shell
+  freezes the whole desktop.
+- The single miss left per run is firmware, not the compositor. That
+  host's SMIs freeze every CPU for ~1.6 ms every 500 ms
+  (`rt-test/smi-gap.c` measures them on yours).
+- In an unreal-rdp session with the Ubuntu shell (panel, dock, desktop
+  icons, overview with live window clones) and a 30 fps application, the
+  core takes about 2 % of a CPU and the shell about 0 %.
 
 ## How it works
 
@@ -102,38 +119,31 @@ Off means stock mutter behaviour.
   pipelined with a flip queue, so the shell's animations keep up at high
   refresh rates.
 
-## Results
+## Design rule
 
-Measured on the test host (GTX 980 Ti, a 240 Hz virtual monitor, 40 s
-runs, `tools/verification/rt-test`):
+- **Applications are hard real time.** Their windows, content and input
+  are never delayed by anything the shell does or fails to do: not a slow
+  script, not a GC, not a hung or crashed shell. Every output gets a new
+  picture every refresh, and an application's buffer reaches the screen
+  (or the screen cast) in the next refresh after its commit.
+- **The shell is best effort.** The panel, dock, overview, notifications
+  and window effects keep GNOME's look and behaviour. While the shell is
+  busy, only they wait.
 
-| | Discarded frames | Missed refreshes | Presentation feedback p99 |
-|---|---|---|---|
-| stock: GLib timer, triple buffering | 3..33 | 5..67 | 1.1..1.5 ms |
-| mutter-rt, real-time main thread | 0 | 1 | 0.21..0.26 ms |
+## Works best together
 
-With the UI process drawing, then stopped with SIGSTOP for 10 s,
-continued and killed: no application frame discarded, and no missed
-refreshes while the UI was stopped, continued or killed. The few misses
-left on that host are firmware SMIs, which freeze every CPU for ~1.6 ms
-every 500 ms.
+| Project | Role |
+|---|---|
+| [unreal-rdp](https://github.com/alfishe/unreal-rdp) | The RDP server for GNOME on Wayland (Linux) |
+| [unreal-rdp-client](https://github.com/alfishe/unreal-rdp-client) | The RDP client, `urdpc` (macOS, Linux, Windows) |
+| [mutter-rt](https://github.com/alfishe/mutter-rt) | Real-time GNOME compositor: GNOME Shell's JavaScript and GC can no longer cost applications a frame (Linux) |
 
-In an unreal-rdp session with the Ubuntu shell (panel, dock, desktop
-icons, overview with live window clones) and a 30 fps application, the
-core takes about 2 % of a CPU and the UI about 0 %.
+unreal-rdp runs its desktop sessions on mutter-rt and streams every frame
+the applications draw, whatever the shell is doing. urdpc shows those
+frames on its display's refresh, with the server's monitor matched to it.
 
-## Compared with stock GNOME
-
-- Stock gnome-shell runs its JavaScript on the compositor's thread.
-  mutter-rt moves it into another process, where gnome-shell runs
-  unchanged, with its extensions.
-- Stock mutter paces virtual monitors with millisecond GLib timers and
-  triple buffering. mutter-rt uses microsecond timers and one frame per
-  vblank.
-- Stock mutter uploads wl_shm buffers on the main thread at commit.
-  mutter-rt copies them off the main thread.
-- The cost is an extra process and the layer handover. The rule is no copy
-  of window content that stock does not make.
+Installing the server side on Ubuntu 24.04 LTS, with or without mutter-rt:
+[install-ubuntu-24.04.md](https://github.com/alfishe/unreal-rdp/blob/main/docs/user/install-ubuntu-24.04.md).
 
 ## Build and use
 
