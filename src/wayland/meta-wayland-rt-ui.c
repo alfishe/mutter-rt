@@ -1,0 +1,2156 @@
+/*
+ * mutter-rt: the core's side of the UI process.
+ *
+ * The state mirror is diff based: a snapshot of every window (WinState)
+ * and of the display (workspaces, stack, focus, monitors) is compared with
+ * what the UI was last sent, and only the differences go out, closed by
+ * done. Signals of the core only schedule a flush (once per main loop
+ * iteration); a slow timer flushes too, so a change without a signal is
+ * late, never lost. Writing never blocks: a UI that does not read fills
+ * its socket and libwayland disconnects it; the supervisor then kills the
+ * process and starts a new one, which gets the whole state.
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public License as
+ * published by the Free Software Foundation; either version 2 of the
+ * License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but
+ * WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program; if not, see <http://www.gnu.org/licenses/>.
+ */
+
+#include "config.h"
+
+#include "wayland/meta-wayland-rt-ui.h"
+#include "wayland/meta-wayland-rt-ui-client.h"
+
+#include <fcntl.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
+
+#include "backends/meta-logical-monitor.h"
+#include "backends/meta-monitor-manager-private.h"
+#include "backends/meta-monitor.h"
+#include "core/display-private.h"
+#include "core/meta-workspace-manager-private.h"
+#include "core/stack.h"
+#include "core/window-private.h"
+#include "core/workspace-private.h"
+#include "compositor/meta-window-actor-private.h"
+#include "core/keybindings-private.h"
+#include "meta/meta-wayland-client.h"
+#include "wayland/meta-wayland-buffer.h"
+#include "wayland/meta-wayland-client-private.h"
+#include "wayland/meta-wayland-dma-buf.h"
+#include "wayland/meta-wayland-input.h"
+#include "wayland/meta-wayland-rt-layer.h"
+#include "wayland/meta-wayland-seat.h"
+#include "wayland/meta-wayland-single-pixel-buffer.h"
+#include "wayland/meta-wayland-surface-private.h"
+#include "wayland/meta-wayland-filter-manager.h"
+#include "wayland/meta-wayland-private.h"
+#include "wayland/meta-wayland-versions.h"
+
+#include "mutter-rt-ui-server-protocol.h"
+
+/* the full diff without any signal, and the UI's ping, ms */
+#define SAFETY_FLUSH_MS 1000
+/* a UI that has not answered a ping for this long is killed and restarted
+ * (MUTTER_RT_UI_TIMEOUT_MS, 0: never) */
+#define UI_TIMEOUT_MS 10000
+/* a modal state the core set itself (keybinding, overlay_key,
+ * window_menu) ends after this long without the UI's set_modal */
+#define IMPLICIT_MODAL_MS 1000
+/* restart delays of the UI process, ms: doubled up to the maximum, reset
+ * after a UI ran this long */
+#define RESTART_MIN_MS 250
+#define RESTART_MAX_MS 8000
+#define RESTART_RESET_MS 30000
+
+typedef struct
+{
+  char *title;
+  char *res_class;
+  char *res_name;
+  char *sandboxed_app_id;
+  char *gtk_application_id;
+  char *startup_id;
+  char *gtk[5];
+  uint32_t window_type;
+  uint32_t client_type;
+  int32_t pid;
+  uint32_t layer;
+  MtkRectangle frame;
+  MtkRectangle buffer;
+  int32_t workspace;
+  int32_t monitor;
+  uint32_t flags;
+  uint32_t transient_for;
+  uint32_t user_time;
+} WinState;
+
+typedef struct _RtUi RtUi;
+typedef struct _RtMirror RtMirror;
+
+typedef struct
+{
+  RtMirror *mirror;
+  MetaWindow *window;            /* NULL once removed (inert) */
+  struct wl_resource *resource;
+  WinState sent;
+  gboolean dirty;
+} RtWin;
+
+struct _RtMirror
+{
+  RtUi *ui;
+  struct wl_resource *resource;
+  GHashTable *windows;           /* MetaWindow -> RtWin */
+  GList *removed;                /* RtWin, inert, until the client destroys */
+  gboolean initial_sent;
+  /* the display as last sent */
+  GArray *stack;                 /* uint32_t ids */
+  uint32_t focus;
+  uint32_t n_workspaces;
+  uint32_t active_workspace;
+  gboolean monitors_dirty;
+  uint32_t serial;
+  /* the watchdog: last ping sent, last pong, when the oldest unanswered
+   * ping was sent */
+  uint32_t ping_serial;
+  uint32_t pong_serial;
+  gint64 unanswered_since_us;
+};
+
+struct _RtUi
+{
+  MetaWaylandCompositor *compositor;
+  MetaContext *context;
+  MetaDisplay *display;
+  GList *mirrors;
+  guint flush_id;
+  guint safety_id;
+  gulong display_handlers[4];
+  gulong workspace_handlers[4];
+  gulong monitors_handler;
+  /* the struts the UI set, applied to every workspace (new ones too) */
+  GArray *struts;                /* MetaStrut */
+
+  /* the UI process */
+  char **command;
+  MetaWaylandClient *client;
+  GSubprocess *process;
+  GCancellable *wait_cancellable;
+  gulong client_destroyed_id;
+  guint restart_id;
+  int restart_delay_ms;
+  int timeout_ms;
+  gint64 started_us;
+  gboolean shutting_down;
+
+  /* phase 2c-2e: the UI's mutter_rt_ui_v1 the events go to (the last
+   * one that asked for layers, input or content) */
+  struct wl_resource *ui_resource;
+  GList *layers;                 /* RtLayer */
+  MetaWaylandEventHandler *modal_handler;
+  guint implicit_modal_id;
+  GHashTable *keybindings;       /* name -> GUINT (keybinding_mode) */
+  gulong overlay_key_id;
+  GHashTable *content;           /* window id -> RtContent */
+  guint content_flush_id;
+};
+
+static void schedule_flush (RtUi *ui);
+static void start_ui (RtUi *ui);
+static void ui_phase2_drop (RtUi *ui);
+static void overlay_key_cb (MetaDisplay *display,
+                            RtUi        *ui);
+
+static uint32_t
+window_id (MetaWindow *window)
+{
+  return window ? (uint32_t) window->id : 0;
+}
+
+static gboolean
+window_mirrored (MetaWindow *window)
+{
+  return !window->unmanaging && !window->withdrawn;
+}
+
+/* ---- snapshots ---- */
+
+static void
+win_state_clear (WinState *s)
+{
+  int i;
+
+  g_free (s->title);
+  g_free (s->res_class);
+  g_free (s->res_name);
+  g_free (s->sandboxed_app_id);
+  g_free (s->gtk_application_id);
+  g_free (s->startup_id);
+  for (i = 0; i < 5; i++)
+    g_free (s->gtk[i]);
+  memset (s, 0, sizeof *s);
+}
+
+static uint32_t
+window_flags (MetaWindow *window)
+{
+  uint32_t f = 0;
+
+  if (window->minimized)
+    f |= MUTTER_RT_MIRROR_WINDOW_V1_FLAGS_MINIMIZED;
+  if (window->maximized_horizontally)
+    f |= MUTTER_RT_MIRROR_WINDOW_V1_FLAGS_MAXIMIZED_HORIZONTALLY;
+  if (window->maximized_vertically)
+    f |= MUTTER_RT_MIRROR_WINDOW_V1_FLAGS_MAXIMIZED_VERTICALLY;
+  if (window->fullscreen)
+    f |= MUTTER_RT_MIRROR_WINDOW_V1_FLAGS_FULLSCREEN;
+  if (window->wm_state_above)
+    f |= MUTTER_RT_MIRROR_WINDOW_V1_FLAGS_ABOVE;
+  if (window->on_all_workspaces)
+    f |= MUTTER_RT_MIRROR_WINDOW_V1_FLAGS_ON_ALL_WORKSPACES;
+  if (meta_window_is_skip_taskbar (window))
+    f |= MUTTER_RT_MIRROR_WINDOW_V1_FLAGS_SKIP_TASKBAR;
+  if (window->urgent)
+    f |= MUTTER_RT_MIRROR_WINDOW_V1_FLAGS_URGENT;
+  if (window->wm_state_demands_attention)
+    f |= MUTTER_RT_MIRROR_WINDOW_V1_FLAGS_DEMANDS_ATTENTION;
+  if (window->decorated)
+    f |= MUTTER_RT_MIRROR_WINDOW_V1_FLAGS_DECORATED;
+  if (meta_window_allows_resize (window))
+    f |= MUTTER_RT_MIRROR_WINDOW_V1_FLAGS_RESIZEABLE;
+  if (meta_window_can_minimize (window))
+    f |= MUTTER_RT_MIRROR_WINDOW_V1_FLAGS_CAN_MINIMIZE;
+  if (meta_window_can_maximize (window))
+    f |= MUTTER_RT_MIRROR_WINDOW_V1_FLAGS_CAN_MAXIMIZE;
+  if (meta_window_can_close (window))
+    f |= MUTTER_RT_MIRROR_WINDOW_V1_FLAGS_CAN_CLOSE;
+  if (meta_window_allows_move (window))
+    f |= MUTTER_RT_MIRROR_WINDOW_V1_FLAGS_CAN_MOVE;
+  if (window->skip_from_window_list)
+    f |= MUTTER_RT_MIRROR_WINDOW_V1_FLAGS_SKIP_FROM_WINDOW_LIST;
+  if (window->override_redirect)
+    f |= MUTTER_RT_MIRROR_WINDOW_V1_FLAGS_OVERRIDE_REDIRECT;
+  if (meta_window_is_client_decorated (window))
+    f |= MUTTER_RT_MIRROR_WINDOW_V1_FLAGS_CLIENT_DECORATED;
+  if (meta_window_is_focusable (window))
+    f |= MUTTER_RT_MIRROR_WINDOW_V1_FLAGS_FOCUSABLE;
+  if (window->mapped)
+    f |= MUTTER_RT_MIRROR_WINDOW_V1_FLAGS_MAPPED;
+  if (meta_window_appears_focused (window))
+    f |= MUTTER_RT_MIRROR_WINDOW_V1_FLAGS_APPEARS_FOCUSED;
+  if (window->has_fullscreen_func)
+    f |= MUTTER_RT_MIRROR_WINDOW_V1_FLAGS_CAN_FULLSCREEN;
+
+  return f;
+}
+
+static void
+win_state_take (WinState   *s,
+                MetaWindow *window)
+{
+  MetaWindow *parent = meta_window_get_transient_for (window);
+
+  s->title = g_strdup (window->title);
+  s->res_class = g_strdup (window->res_class);
+  s->res_name = g_strdup (window->res_name);
+  s->sandboxed_app_id = g_strdup (meta_window_get_sandboxed_app_id (window));
+  s->gtk_application_id = g_strdup (window->gtk_application_id);
+  s->startup_id = g_strdup (window->startup_id);
+  s->gtk[0] = g_strdup (window->gtk_unique_bus_name);
+  s->gtk[1] = g_strdup (window->gtk_application_object_path);
+  s->gtk[2] = g_strdup (window->gtk_window_object_path);
+  s->gtk[3] = g_strdup (window->gtk_app_menu_object_path);
+  s->gtk[4] = g_strdup (window->gtk_menubar_object_path);
+  s->window_type = window->type;
+  s->client_type = window->client_type;
+  s->pid = meta_window_get_pid (window);
+  s->layer = window->layer;
+  meta_window_get_frame_rect (window, &s->frame);
+  meta_window_get_buffer_rect (window, &s->buffer);
+  s->workspace = window->workspace ? meta_workspace_index (window->workspace) : -1;
+  s->monitor = window->monitor ? window->monitor->number : -1;
+  s->flags = window_flags (window);
+  s->transient_for = window_id (parent);
+  s->user_time = window->net_wm_user_time;
+}
+
+static gboolean
+str_differs (const char *a,
+             const char *b)
+{
+  return g_strcmp0 (a, b) != 0;
+}
+
+static gboolean
+rect_differs (const MtkRectangle *a,
+              const MtkRectangle *b)
+{
+  return !mtk_rectangle_equal (a, b);
+}
+
+/* Sends what differs between old and new (everything with all); new
+ * replaces old. TRUE if anything was sent. */
+static gboolean
+send_win_diff (struct wl_resource *r,
+               WinState           *old,
+               WinState           *new,
+               gboolean            all)
+{
+  int i;
+  gboolean gtk = all;
+  gboolean sent = FALSE;
+
+#define SEND(cond, call) do { if (all || (cond)) { call; sent = TRUE; } } while (0)
+
+  SEND (str_differs (old->title, new->title),
+        mutter_rt_mirror_window_v1_send_title (r, new->title));
+  SEND (str_differs (old->res_class, new->res_class) ||
+        str_differs (old->res_name, new->res_name),
+        mutter_rt_mirror_window_v1_send_wm_class (r, new->res_class, new->res_name));
+  SEND (str_differs (old->sandboxed_app_id, new->sandboxed_app_id) ||
+        str_differs (old->gtk_application_id, new->gtk_application_id) ||
+        str_differs (old->startup_id, new->startup_id),
+        mutter_rt_mirror_window_v1_send_app_ids (r, new->sandboxed_app_id,
+                                                 new->gtk_application_id,
+                                                 new->startup_id));
+  for (i = 0; i < 5 && !gtk; i++)
+    gtk = str_differs (old->gtk[i], new->gtk[i]);
+  SEND (gtk,
+        mutter_rt_mirror_window_v1_send_gtk (r, new->gtk[0], new->gtk[1],
+                                             new->gtk[2], new->gtk[3],
+                                             new->gtk[4]));
+  SEND (old->window_type != new->window_type ||
+        old->client_type != new->client_type || old->pid != new->pid ||
+        old->layer != new->layer,
+        mutter_rt_mirror_window_v1_send_kind (r, new->window_type,
+                                              new->client_type, new->pid,
+                                              new->layer));
+  SEND (rect_differs (&old->frame, &new->frame),
+        mutter_rt_mirror_window_v1_send_frame_rect (r, new->frame.x, new->frame.y,
+                                                    new->frame.width,
+                                                    new->frame.height));
+  SEND (rect_differs (&old->buffer, &new->buffer),
+        mutter_rt_mirror_window_v1_send_buffer_rect (r, new->buffer.x,
+                                                     new->buffer.y,
+                                                     new->buffer.width,
+                                                     new->buffer.height));
+  SEND (old->workspace != new->workspace || old->monitor != new->monitor,
+        mutter_rt_mirror_window_v1_send_place (r, new->workspace, new->monitor));
+  SEND (old->flags != new->flags,
+        mutter_rt_mirror_window_v1_send_flags (r, new->flags));
+  SEND (old->transient_for != new->transient_for,
+        mutter_rt_mirror_window_v1_send_transient_for (r, new->transient_for));
+  SEND (old->user_time != new->user_time,
+        mutter_rt_mirror_window_v1_send_user_time (r, new->user_time));
+#undef SEND
+
+  win_state_clear (old);
+  *old = *new;
+  return sent;
+}
+
+/* ---- window requests ---- */
+
+static MetaWindow *
+req_window (struct wl_resource *resource)
+{
+  RtWin *win = wl_resource_get_user_data (resource);
+
+  return win ? win->window : NULL;
+}
+
+static void
+win_destroy (struct wl_client   *client,
+             struct wl_resource *resource)
+{
+  wl_resource_destroy (resource);
+}
+
+static void
+win_activate (struct wl_client   *client,
+              struct wl_resource *resource,
+              uint32_t            timestamp)
+{
+  MetaWindow *w = req_window (resource);
+
+  if (w)
+    meta_window_activate (w, timestamp);
+}
+
+static void
+win_focus (struct wl_client   *client,
+           struct wl_resource *resource,
+           uint32_t            timestamp)
+{
+  MetaWindow *w = req_window (resource);
+
+  if (w)
+    meta_window_focus (w, timestamp);
+}
+
+static void
+win_change_workspace (struct wl_client   *client,
+                      struct wl_resource *resource,
+                      uint32_t            index)
+{
+  MetaWindow *w = req_window (resource);
+
+  if (w && index < (uint32_t) meta_workspace_manager_get_n_workspaces (w->display->workspace_manager))
+    meta_window_change_workspace_by_index (w, (int) index, FALSE);
+}
+
+static void
+win_set_minimized (struct wl_client   *client,
+                   struct wl_resource *resource,
+                   uint32_t            minimized)
+{
+  MetaWindow *w = req_window (resource);
+
+  if (!w)
+    return;
+  if (minimized)
+    meta_window_minimize (w);
+  else
+    meta_window_unminimize (w);
+}
+
+static MetaMaximizeFlags
+maximize_flags (uint32_t directions)
+{
+  MetaMaximizeFlags flags = 0;
+
+  if (directions & MUTTER_RT_MIRROR_WINDOW_V1_MAXIMIZE_HORIZONTAL)
+    flags |= META_MAXIMIZE_HORIZONTAL;
+  if (directions & MUTTER_RT_MIRROR_WINDOW_V1_MAXIMIZE_VERTICAL)
+    flags |= META_MAXIMIZE_VERTICAL;
+  return flags;
+}
+
+static void
+win_maximize (struct wl_client   *client,
+              struct wl_resource *resource,
+              uint32_t            directions)
+{
+  MetaWindow *w = req_window (resource);
+
+  if (w && maximize_flags (directions))
+    meta_window_maximize (w, maximize_flags (directions));
+}
+
+static void
+win_unmaximize (struct wl_client   *client,
+                struct wl_resource *resource,
+                uint32_t            directions)
+{
+  MetaWindow *w = req_window (resource);
+
+  if (w && maximize_flags (directions))
+    meta_window_unmaximize (w, maximize_flags (directions));
+}
+
+static void
+win_set_fullscreen (struct wl_client   *client,
+                    struct wl_resource *resource,
+                    uint32_t            fullscreen)
+{
+  MetaWindow *w = req_window (resource);
+
+  if (!w)
+    return;
+  if (fullscreen)
+    meta_window_make_fullscreen (w);
+  else
+    meta_window_unmake_fullscreen (w);
+}
+
+static void
+win_set_above (struct wl_client   *client,
+               struct wl_resource *resource,
+               uint32_t            above)
+{
+  MetaWindow *w = req_window (resource);
+
+  if (!w)
+    return;
+  if (above)
+    meta_window_make_above (w);
+  else
+    meta_window_unmake_above (w);
+}
+
+static void
+win_set_on_all_workspaces (struct wl_client   *client,
+                           struct wl_resource *resource,
+                           uint32_t            on_all)
+{
+  MetaWindow *w = req_window (resource);
+
+  if (!w)
+    return;
+  if (on_all)
+    meta_window_stick (w);
+  else
+    meta_window_unstick (w);
+}
+
+static void
+win_close (struct wl_client   *client,
+           struct wl_resource *resource,
+           uint32_t            timestamp)
+{
+  MetaWindow *w = req_window (resource);
+
+  if (w)
+    meta_window_delete (w, timestamp);
+}
+
+static void
+win_kill (struct wl_client   *client,
+          struct wl_resource *resource)
+{
+  MetaWindow *w = req_window (resource);
+
+  if (w)
+    meta_window_kill (w);
+}
+
+static void
+win_move_frame (struct wl_client   *client,
+                struct wl_resource *resource,
+                int32_t             x,
+                int32_t             y)
+{
+  MetaWindow *w = req_window (resource);
+
+  if (w)
+    meta_window_move_frame (w, TRUE, x, y);
+}
+
+static void
+win_move_resize_frame (struct wl_client   *client,
+                       struct wl_resource *resource,
+                       int32_t             x,
+                       int32_t             y,
+                       int32_t             width,
+                       int32_t             height)
+{
+  MetaWindow *w = req_window (resource);
+
+  if (w && width > 0 && height > 0)
+    meta_window_move_resize_frame (w, TRUE, x, y, width, height);
+}
+
+static void
+win_raise (struct wl_client   *client,
+           struct wl_resource *resource)
+{
+  MetaWindow *w = req_window (resource);
+
+  if (w)
+    meta_window_raise (w);
+}
+
+static void
+win_lower (struct wl_client   *client,
+           struct wl_resource *resource)
+{
+  MetaWindow *w = req_window (resource);
+
+  if (w)
+    meta_window_lower (w);
+}
+
+static void
+win_move_to_monitor (struct wl_client   *client,
+                     struct wl_resource *resource,
+                     int32_t             monitor)
+{
+  MetaWindow *w = req_window (resource);
+  MetaBackend *backend;
+  MetaMonitorManager *monitor_manager;
+
+  if (!w || monitor < 0)
+    return;
+  backend = meta_context_get_backend (meta_display_get_context (w->display));
+  monitor_manager = meta_backend_get_monitor_manager (backend);
+  if (monitor < meta_monitor_manager_get_num_logical_monitors (monitor_manager))
+    meta_window_move_to_monitor (w, monitor);
+}
+
+static const struct mutter_rt_mirror_window_v1_interface win_interface = {
+  win_destroy,
+  win_activate,
+  win_focus,
+  win_change_workspace,
+  win_set_minimized,
+  win_maximize,
+  win_unmaximize,
+  win_set_fullscreen,
+  win_set_above,
+  win_set_on_all_workspaces,
+  win_close,
+  win_kill,
+  win_move_frame,
+  win_move_resize_frame,
+  win_raise,
+  win_lower,
+  win_move_to_monitor,
+};
+
+static void
+rt_win_free (RtWin *win)
+{
+  win_state_clear (&win->sent);
+  g_free (win);
+}
+
+static void
+win_resource_destroyed (struct wl_resource *resource)
+{
+  RtWin *win = wl_resource_get_user_data (resource);
+
+  if (!win)
+    return;
+  win->resource = NULL;
+  if (win->window)
+    {
+      /* the UI gave up a live window: it is not mirrored to this client
+       * any more (only a broken client does this) */
+      g_hash_table_remove (win->mirror->windows, win->window);
+    }
+  else
+    {
+      win->mirror->removed = g_list_remove (win->mirror->removed, win);
+      rt_win_free (win);
+    }
+}
+
+/* ---- the mirror ---- */
+
+static RtWin *
+mirror_add_window (RtMirror   *mirror,
+                   MetaWindow *window)
+{
+  struct wl_client *client = wl_resource_get_client (mirror->resource);
+  RtWin *win;
+  WinState now = { 0 };
+
+  win = g_new0 (RtWin, 1);
+  win->mirror = mirror;
+  win->window = window;
+  win->resource = wl_resource_create (client,
+                                      &mutter_rt_mirror_window_v1_interface,
+                                      wl_resource_get_version (mirror->resource),
+                                      0);
+  if (!win->resource)
+    {
+      g_free (win);
+      wl_client_post_no_memory (client);
+      return NULL;
+    }
+  wl_resource_set_implementation (win->resource, &win_interface, win,
+                                  win_resource_destroyed);
+  g_hash_table_insert (mirror->windows, window, win);
+
+  mutter_rt_mirror_v1_send_window (mirror->resource, win->resource,
+                                   window_id (window));
+  win_state_take (&now, window);
+  send_win_diff (win->resource, &win->sent, &now, TRUE);
+  return win;
+}
+
+/* The window leaves the mirror: removed is sent now (the MetaWindow may be
+ * gone by the next flush), the object stays inert until the UI destroys it. */
+static gboolean
+mirror_drop_window (RtMirror   *mirror,
+                    MetaWindow *window)
+{
+  RtWin *win = g_hash_table_lookup (mirror->windows, window);
+
+  if (!win)
+    return FALSE;
+  g_hash_table_steal (mirror->windows, window);
+  win->window = NULL;
+  if (win->resource)
+    {
+      mutter_rt_mirror_window_v1_send_removed (win->resource);
+      mirror->removed = g_list_prepend (mirror->removed, win);
+    }
+  else
+    {
+      rt_win_free (win);
+    }
+  return TRUE;
+}
+
+static void
+mirror_send_monitors (RtMirror *mirror)
+{
+  MetaBackend *backend = meta_context_get_backend (mirror->ui->context);
+  MetaMonitorManager *monitor_manager = meta_backend_get_monitor_manager (backend);
+  GList *l;
+
+  mutter_rt_mirror_v1_send_monitors_reset (mirror->resource);
+  for (l = meta_monitor_manager_get_logical_monitors (monitor_manager); l; l = l->next)
+    {
+      MetaLogicalMonitor *lm = l->data;
+      MtkRectangle rect = meta_logical_monitor_get_layout (lm);
+      GList *monitors = meta_logical_monitor_get_monitors (lm);
+      MetaMonitor *monitor = monitors ? monitors->data : NULL;
+      MetaMonitorMode *mode = monitor ? meta_monitor_get_current_mode (monitor) : NULL;
+      uint32_t refresh = mode ? (uint32_t) (meta_monitor_mode_get_refresh_rate (mode) * 1000.f + .5f) : 0;
+
+      mutter_rt_mirror_v1_send_monitor (mirror->resource, rect.x, rect.y,
+                                        rect.width, rect.height,
+                                        wl_fixed_from_double (meta_logical_monitor_get_scale (lm)),
+                                        refresh,
+                                        meta_logical_monitor_is_primary (lm) ? 1 : 0,
+                                        monitor ? meta_monitor_get_connector (monitor) : "");
+    }
+}
+
+static void
+mirror_flush (RtMirror *mirror)
+{
+  RtUi *ui = mirror->ui;
+  MetaDisplay *display = ui->display;
+  MetaWorkspaceManager *wm = display->workspace_manager;
+  g_autoptr (GList) windows = NULL;
+  g_autoptr (GList) stacked = NULL;
+  g_autoptr (GArray) stack = NULL;
+  GHashTableIter iter;
+  gpointer key, value;
+  GList *l;
+  GList *k;
+  gboolean changed = !mirror->initial_sent;
+  uint32_t n_workspaces, active, focus;
+
+  if (mirror->monitors_dirty || !mirror->initial_sent)
+    {
+      mirror_send_monitors (mirror);
+      mirror->monitors_dirty = FALSE;
+      changed = TRUE;
+    }
+
+  n_workspaces = (uint32_t) meta_workspace_manager_get_n_workspaces (wm);
+  active = (uint32_t) meta_workspace_manager_get_active_workspace_index (wm);
+  if (!mirror->initial_sent || n_workspaces != mirror->n_workspaces ||
+      active != mirror->active_workspace)
+    {
+      mutter_rt_mirror_v1_send_workspaces (mirror->resource, n_workspaces, active);
+      mirror->n_workspaces = n_workspaces;
+      mirror->active_workspace = active;
+      changed = TRUE;
+    }
+
+  /* windows gone (withdrawn; unmanaged ones left at unmanaging) */
+  {
+    g_autoptr (GPtrArray) gone = g_ptr_array_new ();
+    unsigned i;
+
+    g_hash_table_iter_init (&iter, mirror->windows);
+    while (g_hash_table_iter_next (&iter, &key, &value))
+      if (!window_mirrored (key))
+        g_ptr_array_add (gone, key);
+    for (i = 0; i < gone->len; i++)
+      changed |= mirror_drop_window (mirror, gone->pdata[i]);
+  }
+
+  /* windows new and changed */
+  windows = meta_display_list_all_windows (display);
+  for (l = windows; l; l = l->next)
+    {
+      MetaWindow *window = l->data;
+      RtWin *win;
+      WinState now = { 0 };
+
+      if (!window_mirrored (window))
+        continue;
+      win = g_hash_table_lookup (mirror->windows, window);
+      if (!win)
+        {
+          if (mirror_add_window (mirror, window))
+            changed = TRUE;
+          continue;
+        }
+      if (!win->resource)
+        continue;
+      win_state_take (&now, window);
+      if (send_win_diff (win->resource, &win->sent, &now, FALSE))
+        changed = TRUE;
+    }
+
+  /* stack, bottom to top, mirrored windows only */
+  stack = g_array_new (FALSE, FALSE, sizeof (uint32_t));
+  stacked = meta_stack_list_windows (display->stack, NULL);
+  for (k = stacked; k; k = k->next)
+    {
+      MetaWindow *window = k->data;
+      uint32_t id;
+
+      if (!g_hash_table_contains (mirror->windows, window))
+        continue;
+      id = window_id (window);
+      g_array_append_val (stack, id);
+    }
+  if (!mirror->initial_sent || stack->len != mirror->stack->len ||
+      memcmp (stack->data, mirror->stack->data, stack->len * sizeof (uint32_t)) != 0)
+    {
+      struct wl_array a;
+
+      wl_array_init (&a);
+      if (stack->len)
+        {
+          void *p = wl_array_add (&a, stack->len * sizeof (uint32_t));
+
+          memcpy (p, stack->data, stack->len * sizeof (uint32_t));
+        }
+      mutter_rt_mirror_v1_send_stack (mirror->resource, &a);
+      wl_array_release (&a);
+      g_array_set_size (mirror->stack, 0);
+      g_array_append_vals (mirror->stack, stack->data, stack->len);
+      changed = TRUE;
+    }
+
+  focus = display->focus_window &&
+          g_hash_table_contains (mirror->windows, display->focus_window) ?
+          window_id (display->focus_window) : 0;
+  if (!mirror->initial_sent || focus != mirror->focus)
+    {
+      mutter_rt_mirror_v1_send_focus (mirror->resource, focus);
+      mirror->focus = focus;
+      changed = TRUE;
+    }
+
+  if (changed)
+    mutter_rt_mirror_v1_send_done (mirror->resource, ++mirror->serial);
+  mirror->initial_sent = TRUE;
+}
+
+static gboolean
+flush_cb (gpointer user_data)
+{
+  RtUi *ui = user_data;
+  GList *l;
+
+  ui->flush_id = 0;
+  for (l = ui->mirrors; l; l = l->next)
+    mirror_flush (l->data);
+  return G_SOURCE_REMOVE;
+}
+
+static void
+schedule_flush (RtUi *ui)
+{
+  if (ui->flush_id || !ui->mirrors)
+    return;
+  ui->flush_id = g_idle_add_full (G_PRIORITY_DEFAULT, flush_cb, ui, NULL);
+  g_source_set_name_by_id (ui->flush_id, "[mutter-rt] mirror flush");
+}
+
+static void drop_ui (RtUi *ui);
+static void schedule_restart (RtUi *ui);
+
+static gboolean
+safety_cb (gpointer user_data)
+{
+  RtUi *ui = user_data;
+  gint64 now = g_get_monotonic_time ();
+  GList *l;
+
+  for (l = ui->mirrors; l; l = l->next)
+    {
+      RtMirror *mirror = l->data;
+      struct wl_client *client = wl_resource_get_client (mirror->resource);
+
+      if (ui->timeout_ms > 0 && mirror->pong_serial != mirror->ping_serial &&
+          now - mirror->unanswered_since_us > (gint64) ui->timeout_ms * 1000)
+        {
+          g_message ("mutter-rt: the UI has not answered for %d ms", ui->timeout_ms);
+          if (ui->client && meta_wayland_client_matches (ui->client, client))
+            {
+              drop_ui (ui);
+              schedule_restart (ui);
+            }
+          else
+            {
+              wl_client_destroy (client);
+            }
+          return G_SOURCE_CONTINUE;  /* the list changed */
+        }
+      if (mirror->pong_serial == mirror->ping_serial)
+        mirror->unanswered_since_us = now;
+      mutter_rt_mirror_v1_send_ping (mirror->resource, ++mirror->ping_serial);
+    }
+  schedule_flush (ui);
+  return G_SOURCE_CONTINUE;
+}
+
+/* ---- signals of the core: they only schedule a flush ---- */
+
+static void
+any_change (gpointer user_data)
+{
+  schedule_flush (user_data);
+}
+
+static void
+window_signal_cb (MetaWindow *window,
+                  gpointer    user_data)
+{
+  schedule_flush (user_data);
+}
+
+static void
+window_monitor_changed_cb (MetaWindow *window,
+                           int         old_monitor,
+                           gpointer    user_data)
+{
+  schedule_flush (user_data);
+}
+
+static void
+window_notify_cb (GObject    *object,
+                  GParamSpec *pspec,
+                  gpointer    user_data)
+{
+  schedule_flush (user_data);
+}
+
+static void
+window_unmanaging_cb (MetaWindow *window,
+                      gpointer    user_data)
+{
+  RtUi *ui = user_data;
+  GList *l;
+
+  for (l = ui->mirrors; l; l = l->next)
+    mirror_drop_window (l->data, window);
+  schedule_flush (ui);
+}
+
+static void
+watch_window (RtUi       *ui,
+              MetaWindow *window)
+{
+  /* the signals without arguments; the others have their own callbacks */
+  static const char * const signals[] = {
+    "position-changed", "size-changed", "workspace-changed",
+    "unmanaged", "shown", "raised", "focus",
+  };
+  unsigned i;
+
+  if (g_object_get_data (G_OBJECT (window), "mutter-rt-ui-watched"))
+    return;
+  g_object_set_data (G_OBJECT (window), "mutter-rt-ui-watched", GINT_TO_POINTER (1));
+  g_signal_connect (window, "notify", G_CALLBACK (window_notify_cb), ui);
+  g_signal_connect (window, "unmanaging", G_CALLBACK (window_unmanaging_cb), ui);
+  g_signal_connect (window, "monitor-changed", G_CALLBACK (window_monitor_changed_cb), ui);
+  for (i = 0; i < G_N_ELEMENTS (signals); i++)
+    g_signal_connect (window, signals[i], G_CALLBACK (window_signal_cb), ui);
+}
+
+static void
+window_created_cb (MetaDisplay *display,
+                   MetaWindow  *window,
+                   gpointer     user_data)
+{
+  watch_window (user_data, window);
+  schedule_flush (user_data);
+}
+
+static void
+display_notify_cb (GObject    *object,
+                   GParamSpec *pspec,
+                   gpointer    user_data)
+{
+  schedule_flush (user_data);
+}
+
+static void
+monitors_changed_cb (MetaMonitorManager *monitor_manager,
+                     gpointer            user_data)
+{
+  RtUi *ui = user_data;
+  GList *l;
+
+  for (l = ui->mirrors; l; l = l->next)
+    ((RtMirror *) l->data)->monitors_dirty = TRUE;
+  schedule_flush (ui);
+}
+
+static void
+apply_struts (RtUi          *ui,
+              MetaWorkspace *workspace)
+{
+  GSList *list = NULL;
+  unsigned i;
+
+  if (!ui->struts)
+    return;
+  for (i = 0; i < ui->struts->len; i++)
+    list = g_slist_prepend (list, g_memdup2 (&g_array_index (ui->struts, MetaStrut, i),
+                                             sizeof (MetaStrut)));
+  list = g_slist_reverse (list);
+  meta_workspace_set_builtin_struts (workspace, list);
+  g_slist_free_full (list, g_free);
+}
+
+static void
+workspace_added_cb (MetaWorkspaceManager *wm,
+                    int                   index,
+                    gpointer              user_data)
+{
+  RtUi *ui = user_data;
+  MetaWorkspace *workspace = meta_workspace_manager_get_workspace_by_index (wm, index);
+
+  if (workspace)
+    apply_struts (ui, workspace);
+  schedule_flush (ui);
+}
+
+static void
+watch_display (RtUi *ui)
+{
+  MetaDisplay *display;
+  MetaWorkspaceManager *wm;
+  MetaBackend *backend;
+  g_autoptr (GList) windows = NULL;
+  GList *l;
+
+  if (ui->display)
+    return;
+  display = meta_context_get_display (ui->context);
+  ui->display = display;
+  wm = display->workspace_manager;
+
+  ui->display_handlers[0] =
+    g_signal_connect (display, "window-created", G_CALLBACK (window_created_cb), ui);
+  ui->display_handlers[1] =
+    g_signal_connect_swapped (display, "restacked", G_CALLBACK (any_change), ui);
+  ui->display_handlers[2] =
+    g_signal_connect (display, "notify::focus-window", G_CALLBACK (display_notify_cb), ui);
+  ui->display_handlers[3] =
+    g_signal_connect_swapped (display, "workareas-changed", G_CALLBACK (any_change), ui);
+  ui->workspace_handlers[0] =
+    g_signal_connect (wm, "workspace-added", G_CALLBACK (workspace_added_cb), ui);
+  ui->workspace_handlers[1] =
+    g_signal_connect_swapped (wm, "workspace-removed", G_CALLBACK (any_change), ui);
+  ui->workspace_handlers[2] =
+    g_signal_connect_swapped (wm, "active-workspace-changed", G_CALLBACK (any_change), ui);
+  ui->workspace_handlers[3] =
+    g_signal_connect_swapped (wm, "workspaces-reordered", G_CALLBACK (any_change), ui);
+  backend = meta_context_get_backend (ui->context);
+  ui->monitors_handler =
+    g_signal_connect (meta_backend_get_monitor_manager (backend),
+                      "monitors-changed-internal",
+                      G_CALLBACK (monitors_changed_cb), ui);
+
+  windows = meta_display_list_all_windows (display);
+  for (l = windows; l; l = l->next)
+    watch_window (ui, l->data);
+
+  ui->overlay_key_id =
+    g_signal_connect (display, "overlay-key", G_CALLBACK (overlay_key_cb), ui);
+
+  ui->safety_id = g_timeout_add (SAFETY_FLUSH_MS, safety_cb, ui);
+  g_source_set_name_by_id (ui->safety_id, "[mutter-rt] mirror safety flush");
+}
+
+/* ---- mirror requests ---- */
+
+static void
+mirror_destroy_req (struct wl_client   *client,
+                    struct wl_resource *resource)
+{
+  wl_resource_destroy (resource);
+}
+
+static MetaWorkspace *
+req_workspace (RtMirror *mirror,
+               uint32_t  index)
+{
+  MetaWorkspaceManager *wm = mirror->ui->display->workspace_manager;
+
+  if (index >= (uint32_t) meta_workspace_manager_get_n_workspaces (wm))
+    return NULL;
+  return meta_workspace_manager_get_workspace_by_index (wm, (int) index);
+}
+
+static void
+mirror_pong (struct wl_client   *client,
+             struct wl_resource *resource,
+             uint32_t            serial)
+{
+  RtMirror *mirror = wl_resource_get_user_data (resource);
+
+  mirror->pong_serial = serial;
+  if (serial != mirror->ping_serial)
+    mirror->unanswered_since_us = g_get_monotonic_time ();
+}
+
+static void
+mirror_activate_workspace (struct wl_client   *client,
+                           struct wl_resource *resource,
+                           uint32_t            index,
+                           uint32_t            timestamp)
+{
+  RtMirror *mirror = wl_resource_get_user_data (resource);
+  MetaWorkspace *workspace = req_workspace (mirror, index);
+
+  if (workspace)
+    meta_workspace_activate (workspace, timestamp);
+}
+
+static void
+mirror_append_workspace (struct wl_client   *client,
+                         struct wl_resource *resource,
+                         uint32_t            timestamp)
+{
+  RtMirror *mirror = wl_resource_get_user_data (resource);
+
+  meta_workspace_manager_append_new_workspace (mirror->ui->display->workspace_manager,
+                                               FALSE, timestamp);
+}
+
+static void
+mirror_remove_workspace (struct wl_client   *client,
+                         struct wl_resource *resource,
+                         uint32_t            index,
+                         uint32_t            timestamp)
+{
+  RtMirror *mirror = wl_resource_get_user_data (resource);
+  MetaWorkspace *workspace = req_workspace (mirror, index);
+  MetaWorkspaceManager *wm = mirror->ui->display->workspace_manager;
+
+  if (workspace && meta_workspace_manager_get_n_workspaces (wm) > 1)
+    meta_workspace_manager_remove_workspace (wm, workspace, timestamp);
+}
+
+static void
+mirror_reorder_workspace (struct wl_client   *client,
+                          struct wl_resource *resource,
+                          uint32_t            index,
+                          uint32_t            new_index)
+{
+  RtMirror *mirror = wl_resource_get_user_data (resource);
+  MetaWorkspace *workspace = req_workspace (mirror, index);
+  MetaWorkspaceManager *wm = mirror->ui->display->workspace_manager;
+
+  if (workspace && new_index < (uint32_t) meta_workspace_manager_get_n_workspaces (wm))
+    meta_workspace_manager_reorder_workspace (wm, workspace, (int) new_index);
+}
+
+static void
+mirror_set_struts (struct wl_client   *client,
+                   struct wl_resource *resource,
+                   struct wl_array    *struts)
+{
+  RtMirror *mirror = wl_resource_get_user_data (resource);
+  RtUi *ui = mirror->ui;
+  const int32_t *v = struts->data;
+  size_t n = struts->size / (5 * sizeof (int32_t));
+  GList *l;
+  size_t i;
+
+  if (struts->size % (5 * sizeof (int32_t)) != 0)
+    return;
+  if (!ui->struts)
+    ui->struts = g_array_new (FALSE, FALSE, sizeof (MetaStrut));
+  g_array_set_size (ui->struts, 0);
+  for (i = 0; i < n; i++)
+    {
+      MetaStrut s = {
+        .rect = { v[5 * i], v[5 * i + 1], v[5 * i + 2], v[5 * i + 3] },
+        .side = (MetaSide) v[5 * i + 4],
+      };
+
+      if (s.side != META_SIDE_LEFT && s.side != META_SIDE_RIGHT &&
+          s.side != META_SIDE_TOP && s.side != META_SIDE_BOTTOM)
+        continue;
+      if (s.rect.width <= 0 || s.rect.height <= 0)
+        continue;
+      g_array_append_val (ui->struts, s);
+    }
+  for (l = meta_workspace_manager_get_workspaces (ui->display->workspace_manager); l; l = l->next)
+    apply_struts (ui, l->data);
+}
+
+static const struct mutter_rt_mirror_v1_interface mirror_interface = {
+  mirror_destroy_req,
+  mirror_pong,
+  mirror_activate_workspace,
+  mirror_append_workspace,
+  mirror_remove_workspace,
+  mirror_reorder_workspace,
+  mirror_set_struts,
+};
+
+static void
+rt_win_detach (gpointer data)
+{
+  RtWin *win = data;
+
+  win->window = NULL;
+  if (win->resource)
+    wl_resource_set_user_data (win->resource, NULL);
+  rt_win_free (win);
+}
+
+static void
+mirror_resource_destroyed (struct wl_resource *resource)
+{
+  RtMirror *mirror = wl_resource_get_user_data (resource);
+  GList *l;
+
+  mirror->ui->mirrors = g_list_remove (mirror->ui->mirrors, mirror);
+  for (l = mirror->removed; l; l = l->next)
+    rt_win_detach (l->data);
+  g_list_free (mirror->removed);
+  g_hash_table_destroy (mirror->windows);
+  g_array_free (mirror->stack, TRUE);
+  g_free (mirror);
+}
+
+/* ---- layers (2c) ---- */
+
+typedef struct
+{
+  RtUi *ui;
+  struct wl_resource *resource;
+  MetaWaylandSurface *surface;   /* NULL once destroyed */
+  struct wl_listener surface_destroy;
+} RtLayer;
+
+static void
+rt_layer_surface_destroyed (struct wl_listener *listener,
+                            void               *data)
+{
+  RtLayer *layer = wl_container_of (listener, layer, surface_destroy);
+
+  wl_list_remove (&layer->surface_destroy.link);
+  wl_list_init (&layer->surface_destroy.link);
+  layer->surface = NULL;
+}
+
+static void
+rt_layer_resource_destroyed (struct wl_resource *resource)
+{
+  RtLayer *layer = wl_resource_get_user_data (resource);
+
+  layer->ui->layers = g_list_remove (layer->ui->layers, layer);
+  wl_list_remove (&layer->surface_destroy.link);
+  g_free (layer);
+}
+
+static void
+layer_destroy_req (struct wl_client   *client,
+                   struct wl_resource *resource)
+{
+  wl_resource_destroy (resource);
+}
+
+static const struct mutter_rt_layer_v1_interface layer_interface = {
+  layer_destroy_req,
+};
+
+static void
+ui_get_layer (struct wl_client   *client,
+              struct wl_resource *resource,
+              uint32_t            id,
+              struct wl_resource *surface_resource,
+              uint32_t            monitor,
+              uint32_t            position)
+{
+  RtUi *ui = wl_resource_get_user_data (resource);
+  MetaWaylandSurface *surface = wl_resource_get_user_data (surface_resource);
+  RtLayer *layer;
+
+  ui->ui_resource = resource;
+  if (!meta_wayland_rt_layer_assign (surface, (int) monitor,
+                                     position ? META_RT_LAYER_ABOVE : META_RT_LAYER_BELOW))
+    {
+      wl_resource_post_error (resource, WL_DISPLAY_ERROR_INVALID_OBJECT,
+                              "wl_surface@%d already has a role",
+                              wl_resource_get_id (surface_resource));
+      return;
+    }
+  layer = g_new0 (RtLayer, 1);
+  layer->ui = ui;
+  layer->surface = surface;
+  layer->resource = wl_resource_create (client, &mutter_rt_layer_v1_interface,
+                                        wl_resource_get_version (resource), id);
+  layer->surface_destroy.notify = rt_layer_surface_destroyed;
+  wl_resource_add_destroy_listener (surface_resource, &layer->surface_destroy);
+  wl_resource_set_implementation (layer->resource, &layer_interface, layer,
+                                  rt_layer_resource_destroyed);
+  ui->layers = g_list_prepend (ui->layers, layer);
+}
+
+/* the UI's above layer on the monitor at x, y (any above layer if none
+ * there) */
+static MetaWaylandSurface *
+above_layer_at (RtUi  *ui,
+                float  x,
+                float  y)
+{
+  MetaWaylandSurface *any = NULL;
+  GList *l;
+
+  for (l = ui->layers; l; l = l->next)
+    {
+      RtLayer *layer = l->data;
+      MetaWaylandRtLayer *role;
+      MetaLogicalMonitor *logical_monitor;
+      MtkRectangle rect;
+
+      if (!layer->surface || !META_IS_WAYLAND_RT_LAYER (layer->surface->role))
+        continue;
+      role = META_WAYLAND_RT_LAYER (layer->surface->role);
+      if (meta_wayland_rt_layer_get_position (role) != META_RT_LAYER_ABOVE)
+        continue;
+      any = layer->surface;
+      logical_monitor = meta_wayland_rt_layer_get_logical_monitor (role);
+      if (!logical_monitor)
+        continue;
+      rect = meta_logical_monitor_get_layout (logical_monitor);
+      if (x >= rect.x && x < rect.x + rect.width &&
+          y >= rect.y && y < rect.y + rect.height)
+        return layer->surface;
+    }
+  return any;
+}
+
+/* ---- modal (2e) ---- */
+
+static MetaWaylandSurface *
+modal_get_focus_surface (MetaWaylandEventHandler *handler,
+                         ClutterInputDevice      *device,
+                         ClutterEventSequence    *sequence,
+                         gpointer                 user_data)
+{
+  RtUi *ui = user_data;
+  ClutterSeat *seat = clutter_input_device_get_seat (device);
+  graphene_point_t point = { 0, 0 };
+  MetaWaylandSurface *surface;
+
+  clutter_seat_query_state (seat, clutter_seat_get_pointer (seat), NULL,
+                            &point, NULL);
+  surface = above_layer_at (ui, point.x, point.y);
+  if (!surface)
+    return meta_wayland_event_handler_chain_up_get_focus_surface (handler,
+                                                                  device,
+                                                                  sequence);
+  return surface;
+}
+
+static void
+modal_focus (MetaWaylandEventHandler *handler,
+             ClutterInputDevice      *device,
+             ClutterEventSequence    *sequence,
+             MetaWaylandSurface      *surface,
+             gpointer                 user_data)
+{
+  meta_wayland_event_handler_chain_up_focus (handler, device, sequence, surface);
+}
+
+static const MetaWaylandEventInterface modal_event_interface = {
+  modal_get_focus_surface,
+  modal_focus,
+};
+
+static void
+set_modal (RtUi     *ui,
+           gboolean  modal)
+{
+  MetaWaylandInput *input =
+    meta_wayland_seat_get_input (ui->compositor->seat);
+
+  g_clear_handle_id (&ui->implicit_modal_id, g_source_remove);
+  if (modal && !ui->modal_handler)
+    {
+      ui->modal_handler =
+        meta_wayland_input_attach_event_handler (input, &modal_event_interface,
+                                                 FALSE, ui);
+      meta_topic (META_DEBUG_WAYLAND, "mutter-rt: the UI is modal");
+    }
+  else if (!modal && ui->modal_handler)
+    {
+      meta_wayland_input_detach_event_handler (input, ui->modal_handler);
+      ui->modal_handler = NULL;
+      meta_topic (META_DEBUG_WAYLAND, "mutter-rt: the UI is not modal");
+    }
+}
+
+static gboolean
+implicit_modal_timeout_cb (gpointer user_data)
+{
+  RtUi *ui = user_data;
+
+  ui->implicit_modal_id = 0;
+  g_message ("mutter-rt: the UI did not answer a modal event, input back to windows");
+  set_modal (ui, FALSE);
+  return G_SOURCE_REMOVE;
+}
+
+/* before an event the UI answers with set_modal: input goes to it at
+ * once (the key may be released before its answer) */
+static void
+implicit_modal (RtUi *ui)
+{
+  set_modal (ui, TRUE);
+  ui->implicit_modal_id = g_timeout_add (IMPLICIT_MODAL_MS,
+                                         implicit_modal_timeout_cb, ui);
+}
+
+static void
+ui_set_modal (struct wl_client   *client,
+              struct wl_resource *resource,
+              uint32_t            modal)
+{
+  RtUi *ui = wl_resource_get_user_data (resource);
+
+  ui->ui_resource = resource;
+  set_modal (ui, modal != 0);
+}
+
+static RtUi *
+rt_ui_from_compositor (MetaWaylandCompositor *compositor)
+{
+  return compositor ?
+    g_object_get_data (G_OBJECT (compositor), "mutter-rt-ui") : NULL;
+}
+
+gboolean
+meta_wayland_rt_ui_is_modal (MetaWaylandCompositor *compositor)
+{
+  RtUi *ui = rt_ui_from_compositor (compositor);
+
+  return ui && ui->modal_handler;
+}
+
+/* ---- keybindings (2e) ---- */
+
+static void
+forward_keybinding (MetaDisplay           *display,
+                    MetaWindow            *window,
+                    const ClutterKeyEvent *event,
+                    MetaKeyBinding        *binding,
+                    gpointer               user_data)
+{
+  RtUi *ui = user_data;
+  MetaWaylandKeyboard *keyboard = ui->compositor->seat->keyboard;
+  const struct wl_array *pressed;
+  struct wl_array keys;
+
+  if (!ui->ui_resource)
+    return;
+  wl_array_init (&keys);
+  pressed = meta_wayland_keyboard_get_pressed_keys (keyboard);
+  if (pressed->size)
+    memcpy (wl_array_add (&keys, pressed->size), pressed->data, pressed->size);
+  mutter_rt_ui_v1_send_keybinding (ui->ui_resource,
+                                   meta_key_binding_get_name (binding),
+                                   clutter_event_get_time ((ClutterEvent *) event),
+                                   window_id (display->focus_window),
+                                   &keys);
+  wl_array_release (&keys);
+  implicit_modal (ui);
+  wl_client_flush (wl_resource_get_client (ui->ui_resource));
+}
+
+static void
+drop_keybinding (RtUi       *ui,
+                 const char *name,
+                 uint32_t    mode)
+{
+  if (mode == MUTTER_RT_UI_V1_KEYBINDING_MODE_OVERRIDE)
+    meta_keybindings_set_custom_handler (name, NULL, NULL, NULL);
+  else
+    meta_display_remove_keybinding (ui->display, name);
+}
+
+static void
+ui_add_keybinding (struct wl_client   *client,
+                   struct wl_resource *resource,
+                   const char         *name,
+                   const char         *schema,
+                   uint32_t            flags,
+                   uint32_t            mode)
+{
+  RtUi *ui = wl_resource_get_user_data (resource);
+  gpointer old;
+
+  ui->ui_resource = resource;
+  watch_display (ui);
+  if (g_hash_table_lookup_extended (ui->keybindings, name, NULL, &old))
+    {
+      drop_keybinding (ui, name, GPOINTER_TO_UINT (old));
+      g_hash_table_remove (ui->keybindings, name);
+    }
+  if (mode == MUTTER_RT_UI_V1_KEYBINDING_MODE_OVERRIDE)
+    {
+      if (!meta_keybindings_set_custom_handler (name, forward_keybinding, ui, NULL))
+        {
+          meta_topic (META_DEBUG_KEYBINDINGS,
+                      "mutter-rt: the UI overrides unknown binding %s", name);
+          return;
+        }
+    }
+  else
+    {
+      GSettingsSchemaSource *source = g_settings_schema_source_get_default ();
+      g_autoptr (GSettingsSchema) settings_schema = NULL;
+      g_autoptr (GSettings) settings = NULL;
+
+      if (schema && source)
+        settings_schema = g_settings_schema_source_lookup (source, schema, TRUE);
+      if (!settings_schema || !g_settings_schema_has_key (settings_schema, name))
+        {
+          g_message ("mutter-rt: the UI's keybinding %s: no key in schema %s",
+                     name, schema ? schema : "(none)");
+          return;
+        }
+      settings = g_settings_new_full (settings_schema, NULL, NULL);
+      if (meta_display_add_keybinding (ui->display, name, settings,
+                                       (MetaKeyBindingFlags) flags,
+                                       forward_keybinding, ui, NULL) ==
+          META_KEYBINDING_ACTION_NONE)
+        return;
+    }
+  g_hash_table_insert (ui->keybindings, g_strdup (name), GUINT_TO_POINTER (mode));
+}
+
+static void
+ui_remove_keybinding (struct wl_client   *client,
+                      struct wl_resource *resource,
+                      const char         *name)
+{
+  RtUi *ui = wl_resource_get_user_data (resource);
+  gpointer mode;
+
+  if (!g_hash_table_lookup_extended (ui->keybindings, name, NULL, &mode))
+    return;
+  drop_keybinding (ui, name, GPOINTER_TO_UINT (mode));
+  g_hash_table_remove (ui->keybindings, name);
+}
+
+static void
+overlay_key_cb (MetaDisplay *display,
+                RtUi        *ui)
+{
+  if (!ui->ui_resource)
+    return;
+  mutter_rt_ui_v1_send_overlay_key (ui->ui_resource,
+                                    meta_display_get_current_time_roundtrip (display));
+  implicit_modal (ui);
+  wl_client_flush (wl_resource_get_client (ui->ui_resource));
+}
+
+gboolean
+meta_wayland_rt_ui_show_window_menu (MetaDisplay *display,
+                                     MetaWindow  *window,
+                                     int          menu,
+                                     int          x,
+                                     int          y)
+{
+  MetaContext *context = meta_display_get_context (display);
+  RtUi *ui = rt_ui_from_compositor (meta_context_get_wayland_compositor (context));
+
+  if (!ui || !ui->ui_resource || !window_mirrored (window))
+    return FALSE;
+  mutter_rt_ui_v1_send_window_menu (ui->ui_resource, window_id (window),
+                                    (uint32_t) menu, x, y);
+  implicit_modal (ui);
+  wl_client_flush (wl_resource_get_client (ui->ui_resource));
+  return TRUE;
+}
+
+/* ---- window content (2d) ---- */
+
+typedef struct
+{
+  RtUi *ui;
+  uint32_t id;
+  MetaWindow *window;
+  MetaWindowActor *actor;
+  gulong damaged_id;
+  gulong unmanaged_id;
+  gboolean dirty;
+} RtContent;
+
+static void
+rt_content_free (RtContent *content)
+{
+  if (content->actor)
+    {
+      g_clear_signal_handler (&content->damaged_id, content->actor);
+      g_object_remove_weak_pointer (G_OBJECT (content->actor),
+                                    (gpointer *) &content->actor);
+    }
+  if (content->window)
+    g_clear_signal_handler (&content->unmanaged_id, content->window);
+  g_free (content);
+}
+
+static int
+memfd_with (const void *data,
+            size_t      size)
+{
+  int fd = memfd_create ("mutter-rt-content", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+  void *map;
+
+  if (fd < 0)
+    return -1;
+  if (ftruncate (fd, (off_t) size) < 0)
+    goto fail;
+  map = mmap (NULL, size, PROT_WRITE, MAP_SHARED, fd, 0);
+  if (map == MAP_FAILED)
+    goto fail;
+  memcpy (map, data, size);
+  munmap (map, size);
+  fcntl (fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE | F_SEAL_SEAL);
+  return fd;
+
+fail:
+  close (fd);
+  return -1;
+}
+
+static gboolean
+send_shm_content (RtContent         *content,
+                  MetaWaylandBuffer *buffer)
+{
+  struct wl_shm_buffer *shm = buffer->resource ?
+    wl_shm_buffer_get (buffer->resource) : NULL;
+  uint32_t format;
+  int width, height, stride, fd;
+
+  if (!shm)
+    return FALSE;
+  format = wl_shm_buffer_get_format (shm);
+  if (format != WL_SHM_FORMAT_ARGB8888 && format != WL_SHM_FORMAT_XRGB8888)
+    return FALSE;
+  width = wl_shm_buffer_get_width (shm);
+  height = wl_shm_buffer_get_height (shm);
+  stride = wl_shm_buffer_get_stride (shm);
+  wl_shm_buffer_begin_access (shm);
+  fd = memfd_with (wl_shm_buffer_get_data (shm), (size_t) stride * height);
+  wl_shm_buffer_end_access (shm);
+  if (fd < 0)
+    return FALSE;
+  mutter_rt_ui_v1_send_content_shm (content->ui->ui_resource, content->id, fd,
+                                    width, height, stride, format);
+  close (fd);
+  return TRUE;
+}
+
+/* any other buffer: read back from the surface's texture */
+static gboolean
+send_texture_content (RtContent          *content,
+                      MetaWaylandSurface *surface)
+{
+  MetaMultiTexture *texture = meta_wayland_surface_get_texture (surface);
+  CoglTexture *plane;
+  g_autofree uint8_t *data = NULL;
+  int width, height, stride, fd;
+
+  if (!texture || !meta_multi_texture_is_simple (texture))
+    return FALSE;
+  plane = meta_multi_texture_get_plane (texture, 0);
+  width = cogl_texture_get_width (plane);
+  height = cogl_texture_get_height (plane);
+  stride = width * 4;
+  data = g_malloc ((size_t) stride * height);
+  if (!cogl_texture_get_data (plane, COGL_PIXEL_FORMAT_BGRA_8888_PRE, stride, data))
+    return FALSE;
+  fd = memfd_with (data, (size_t) stride * height);
+  if (fd < 0)
+    return FALSE;
+  mutter_rt_ui_v1_send_content_shm (content->ui->ui_resource, content->id, fd,
+                                    width, height, stride, WL_SHM_FORMAT_ARGB8888);
+  close (fd);
+  return TRUE;
+}
+
+static void
+send_content (RtContent *content)
+{
+  struct wl_resource *resource = content->ui->ui_resource;
+  MetaWaylandSurface *surface;
+  MetaWaylandBuffer *buffer;
+
+  content->dirty = FALSE;
+  if (!resource || !content->window)
+    return;
+  surface = meta_window_get_wayland_surface (content->window);
+  buffer = surface ? meta_wayland_surface_get_buffer (surface) : NULL;
+  if (!buffer)
+    goto none;
+
+  switch (buffer->type)
+    {
+    case META_WAYLAND_BUFFER_TYPE_SINGLE_PIXEL:
+      {
+        MetaWaylandSinglePixelBuffer *spb =
+          meta_wayland_single_pixel_buffer_from_buffer (buffer);
+        uint32_t r, g, b, a;
+
+        if (!spb)
+          goto none;
+        meta_wayland_single_pixel_buffer_get_color (spb, &r, &g, &b, &a);
+        mutter_rt_ui_v1_send_content_color (resource, content->id, r, g, b, a);
+        return;
+      }
+    case META_WAYLAND_BUFFER_TYPE_DMA_BUF:
+      {
+        MetaWaylandDmaBufBuffer *dma_buf = meta_wayland_dma_buf_from_buffer (buffer);
+        int fds[4], width, height, n, i;
+        uint32_t offsets[4], strides[4], format;
+        uint64_t modifier;
+
+        if (!dma_buf)
+          goto none;
+        n = meta_wayland_dma_buf_get_planes (dma_buf, &width, &height, &format,
+                                             &modifier, fds, offsets, strides);
+        if (n == 0)
+          goto none;
+        for (i = 0; i < n; i++)
+          mutter_rt_ui_v1_send_content_dmabuf_plane (resource, fds[i],
+                                                     offsets[i], strides[i]);
+        mutter_rt_ui_v1_send_content_dmabuf (resource, content->id, width, height,
+                                             format, (uint32_t) (modifier >> 32),
+                                             (uint32_t) (modifier & 0xffffffff));
+        return;
+      }
+    case META_WAYLAND_BUFFER_TYPE_SHM:
+      if (send_shm_content (content, buffer))
+        return;
+      G_GNUC_FALLTHROUGH;
+    default:
+      if (send_texture_content (content, surface))
+        return;
+      break;
+    }
+
+none:
+  mutter_rt_ui_v1_send_content_none (resource, content->id);
+}
+
+static gboolean
+content_flush_cb (gpointer user_data)
+{
+  RtUi *ui = user_data;
+  GHashTableIter iter;
+  gpointer value;
+
+  ui->content_flush_id = 0;
+  g_hash_table_iter_init (&iter, ui->content);
+  while (g_hash_table_iter_next (&iter, NULL, &value))
+    {
+      RtContent *content = value;
+
+      if (content->dirty)
+        send_content (content);
+    }
+  if (ui->ui_resource)
+    wl_client_flush (wl_resource_get_client (ui->ui_resource));
+  return G_SOURCE_REMOVE;
+}
+
+static void
+content_damaged_cb (MetaWindowActor *actor,
+                    RtContent       *content)
+{
+  RtUi *ui = content->ui;
+
+  content->dirty = TRUE;
+  if (!ui->content_flush_id)
+    {
+      ui->content_flush_id = g_idle_add_full (G_PRIORITY_DEFAULT_IDLE,
+                                              content_flush_cb, ui, NULL);
+      g_source_set_name_by_id (ui->content_flush_id, "[mutter-rt] content flush");
+    }
+}
+
+static void
+content_unmanaged_cb (MetaWindow *window,
+                      RtContent  *content)
+{
+  g_clear_signal_handler (&content->unmanaged_id, window);
+  content->window = NULL;
+}
+
+static MetaWindow *
+find_window (RtUi     *ui,
+             uint32_t  id)
+{
+  g_autoptr (GList) windows = meta_display_list_all_windows (ui->display);
+  GList *l;
+
+  for (l = windows; l; l = l->next)
+    {
+      if (window_id (l->data) == id)
+        return l->data;
+    }
+  return NULL;
+}
+
+static void
+ui_subscribe_content (struct wl_client   *client,
+                      struct wl_resource *resource,
+                      uint32_t            id)
+{
+  RtUi *ui = wl_resource_get_user_data (resource);
+  MetaWindow *window;
+  RtContent *content;
+
+  ui->ui_resource = resource;
+  watch_display (ui);
+  if (g_hash_table_contains (ui->content, GUINT_TO_POINTER (id)))
+    return;
+  content = g_new0 (RtContent, 1);
+  content->ui = ui;
+  content->id = id;
+  g_hash_table_insert (ui->content, GUINT_TO_POINTER (id), content);
+  window = find_window (ui, id);
+  if (window)
+    {
+      content->window = window;
+      content->unmanaged_id = g_signal_connect (window, "unmanaged",
+                                                G_CALLBACK (content_unmanaged_cb),
+                                                content);
+      content->actor = meta_window_actor_from_window (window);
+      if (content->actor)
+        {
+          g_object_add_weak_pointer (G_OBJECT (content->actor),
+                                     (gpointer *) &content->actor);
+          content->damaged_id = g_signal_connect (content->actor, "damaged",
+                                                  G_CALLBACK (content_damaged_cb),
+                                                  content);
+        }
+    }
+  send_content (content);
+}
+
+static void
+ui_unsubscribe_content (struct wl_client   *client,
+                        struct wl_resource *resource,
+                        uint32_t            id)
+{
+  RtUi *ui = wl_resource_get_user_data (resource);
+
+  g_hash_table_remove (ui->content, GUINT_TO_POINTER (id));
+}
+
+/* the UI is gone: input back to the windows, mutter's own bindings, no
+ * content */
+static void
+ui_phase2_drop (RtUi *ui)
+{
+  GHashTableIter iter;
+  gpointer key, value;
+
+  set_modal (ui, FALSE);
+  g_hash_table_iter_init (&iter, ui->keybindings);
+  while (g_hash_table_iter_next (&iter, &key, &value))
+    drop_keybinding (ui, key, GPOINTER_TO_UINT (value));
+  g_hash_table_remove_all (ui->keybindings);
+  g_hash_table_remove_all (ui->content);
+  g_clear_handle_id (&ui->content_flush_id, g_source_remove);
+}
+
+static void
+ui_resource_destroyed (struct wl_resource *resource)
+{
+  RtUi *ui = wl_resource_get_user_data (resource);
+
+  if (ui->ui_resource != resource)
+    return;
+  ui->ui_resource = NULL;
+  ui_phase2_drop (ui);
+}
+
+/* ---- the global ---- */
+
+static void
+ui_destroy_req (struct wl_client   *client,
+                struct wl_resource *resource)
+{
+  wl_resource_destroy (resource);
+}
+
+static void
+ui_get_mirror (struct wl_client   *client,
+               struct wl_resource *resource,
+               uint32_t            id)
+{
+  RtUi *ui = wl_resource_get_user_data (resource);
+  RtMirror *mirror;
+
+  watch_display (ui);
+  mirror = g_new0 (RtMirror, 1);
+  mirror->ui = ui;
+  mirror->resource = wl_resource_create (client, &mutter_rt_mirror_v1_interface,
+                                         wl_resource_get_version (resource), id);
+  if (!mirror->resource)
+    {
+      g_free (mirror);
+      wl_client_post_no_memory (client);
+      return;
+    }
+  mirror->windows = g_hash_table_new_full (NULL, NULL, NULL, rt_win_detach);
+  mirror->stack = g_array_new (FALSE, FALSE, sizeof (uint32_t));
+  mirror->unanswered_since_us = g_get_monotonic_time ();
+  wl_resource_set_implementation (mirror->resource, &mirror_interface, mirror,
+                                  mirror_resource_destroyed);
+  ui->mirrors = g_list_prepend (ui->mirrors, mirror);
+  /* the whole state at once, not after the next iteration */
+  mirror_flush (mirror);
+}
+
+static const struct mutter_rt_ui_v1_interface ui_interface = {
+  ui_destroy_req,
+  ui_get_mirror,
+  ui_get_layer,
+  ui_set_modal,
+  ui_add_keybinding,
+  ui_remove_keybinding,
+  ui_subscribe_content,
+  ui_unsubscribe_content,
+};
+
+static void
+bind_rt_ui (struct wl_client *client,
+            void             *user_data,
+            uint32_t          version,
+            uint32_t          id)
+{
+  struct wl_resource *resource;
+
+  resource = wl_resource_create (client, &mutter_rt_ui_v1_interface, version, id);
+  wl_resource_set_implementation (resource, &ui_interface, user_data,
+                                  ui_resource_destroyed);
+}
+
+static MetaWaylandAccess
+rt_ui_filter (const struct wl_client *client,
+              const struct wl_global *global,
+              gpointer                user_data)
+{
+  RtUi *ui = user_data;
+
+  if (g_strcmp0 (g_getenv ("MUTTER_RT_UI_ANY_CLIENT"), "1") == 0)
+    return META_WAYLAND_ACCESS_ALLOWED;  /* tests: rt-mirror-dump from a shell */
+  if (ui->client && meta_wayland_client_matches (ui->client, client))
+    return META_WAYLAND_ACCESS_ALLOWED;
+  return META_WAYLAND_ACCESS_DENIED;
+}
+
+/* ---- the UI process ---- */
+
+static gboolean
+restart_cb (gpointer user_data)
+{
+  RtUi *ui = user_data;
+
+  ui->restart_id = 0;
+  start_ui (ui);
+  return G_SOURCE_REMOVE;
+}
+
+static void
+schedule_restart (RtUi *ui)
+{
+  if (ui->shutting_down || ui->restart_id)
+    return;
+  if (g_get_monotonic_time () - ui->started_us > RESTART_RESET_MS * 1000)
+    ui->restart_delay_ms = RESTART_MIN_MS;
+  meta_topic (META_DEBUG_WAYLAND, "mutter-rt: UI process gone, restart in %d ms",
+              ui->restart_delay_ms);
+  g_message ("mutter-rt: UI process gone, restarting in %d ms", ui->restart_delay_ms);
+  ui->restart_id = g_timeout_add (ui->restart_delay_ms, restart_cb, ui);
+  ui->restart_delay_ms = MIN (ui->restart_delay_ms * 2, RESTART_MAX_MS);
+}
+
+static void
+drop_ui (RtUi *ui)
+{
+  if (ui->wait_cancellable)
+    {
+      g_cancellable_cancel (ui->wait_cancellable);
+      g_clear_object (&ui->wait_cancellable);
+    }
+  if (ui->process)
+    {
+      /* stopped or hung: it is not coming back */
+      g_subprocess_send_signal (ui->process, SIGKILL);
+      g_clear_object (&ui->process);
+    }
+  if (ui->client)
+    {
+      g_clear_signal_handler (&ui->client_destroyed_id, ui->client);
+      g_clear_object (&ui->client);
+    }
+}
+
+static void
+process_exited_cb (GObject      *source,
+                   GAsyncResult *result,
+                   gpointer      user_data)
+{
+  RtUi *ui = user_data;
+  g_autoptr (GError) error = NULL;
+
+  if (!g_subprocess_wait_finish (G_SUBPROCESS (source), result, &error) &&
+      g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+    return;
+  if ((GSubprocess *) source != ui->process)
+    return;
+  drop_ui (ui);
+  schedule_restart (ui);
+}
+
+static void
+client_destroyed_cb (MetaWaylandClient *client,
+                     gpointer           user_data)
+{
+  RtUi *ui = user_data;
+
+  /* disconnected (or its socket full): kill it and start a new one */
+  drop_ui (ui);
+  schedule_restart (ui);
+}
+
+static void
+ui_child_setup (gpointer user_data)
+{
+#ifdef __linux__
+  /* the UI dies with the core, even when the core is killed */
+  prctl (PR_SET_PDEATHSIG, SIGKILL);
+#endif
+}
+
+static void
+start_ui (RtUi *ui)
+{
+  g_autoptr (GSubprocessLauncher) launcher = NULL;
+  g_autoptr (GError) error = NULL;
+  int fd;
+
+  ui->client = meta_wayland_client_new_indirect (ui->context, &error);
+  if (!ui->client)
+    goto failed;
+  fd = meta_wayland_client_setup_fd (ui->client, &error);
+  if (fd < 0)
+    goto failed;
+  launcher = g_subprocess_launcher_new (G_SUBPROCESS_FLAGS_NONE);
+  g_subprocess_launcher_take_fd (launcher, fd, 3);
+  g_subprocess_launcher_setenv (launcher, "MUTTER_RT_CORE_SOCKET", "3", TRUE);
+  g_subprocess_launcher_unsetenv (launcher, "MUTTER_RT_UI_COMMAND");
+  g_subprocess_launcher_set_child_setup (launcher, ui_child_setup, NULL, NULL);
+  ui->process = g_subprocess_launcher_spawnv (launcher,
+                                              (const char * const *) ui->command,
+                                              &error);
+  if (!ui->process)
+    goto failed;
+  ui->client_destroyed_id =
+    g_signal_connect (ui->client, "client-destroyed",
+                      G_CALLBACK (client_destroyed_cb), ui);
+  ui->wait_cancellable = g_cancellable_new ();
+  g_subprocess_wait_async (ui->process, ui->wait_cancellable, process_exited_cb, ui);
+  ui->started_us = g_get_monotonic_time ();
+  g_message ("mutter-rt: UI process started (pid %s)",
+             g_subprocess_get_identifier (ui->process));
+  return;
+
+failed:
+  g_warning ("mutter-rt: cannot start the UI process: %s",
+             error ? error->message : "?");
+  drop_ui (ui);
+  schedule_restart (ui);
+}
+
+static void
+context_started_cb (MetaContext *context,
+                    gpointer     user_data)
+{
+  RtUi *ui = user_data;
+
+  watch_display (ui);
+  if (ui->command)
+    start_ui (ui);
+}
+
+static void
+prepare_shutdown_cb (MetaContext *context,
+                     gpointer     user_data)
+{
+  RtUi *ui = user_data;
+
+  ui->shutting_down = TRUE;
+  g_clear_handle_id (&ui->restart_id, g_source_remove);
+  drop_ui (ui);
+}
+
+void
+meta_wayland_rt_ui_init (MetaWaylandCompositor *compositor)
+{
+  MetaWaylandFilterManager *filter_manager =
+    meta_wayland_compositor_get_filter_manager (compositor);
+  struct wl_global *global;
+  const char *command = g_getenv ("MUTTER_RT_UI_COMMAND");
+  RtUi *ui;
+
+  if (g_strcmp0 (g_getenv ("MUTTER_RT_UI"), "0") == 0)
+    return;  /* A/B: stock, no UI protocol */
+
+  /* the UI role: a client of the core, not a core */
+  if (meta_wayland_rt_ui_client_init (compositor))
+    return;
+
+  ui = g_new0 (RtUi, 1);
+  ui->compositor = compositor;
+  ui->context = meta_wayland_compositor_get_context (compositor);
+  ui->restart_delay_ms = RESTART_MIN_MS;
+  ui->timeout_ms = UI_TIMEOUT_MS;
+  ui->keybindings = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
+  ui->content = g_hash_table_new_full (NULL, NULL, NULL,
+                                       (GDestroyNotify) rt_content_free);
+  if (g_getenv ("MUTTER_RT_UI_TIMEOUT_MS"))
+    ui->timeout_ms = atoi (g_getenv ("MUTTER_RT_UI_TIMEOUT_MS"));
+  if (command && *command)
+    {
+      g_autoptr (GError) error = NULL;
+
+      if (!g_shell_parse_argv (command, NULL, &ui->command, &error))
+        g_warning ("mutter-rt: MUTTER_RT_UI_COMMAND: %s", error->message);
+    }
+
+  global = wl_global_create (compositor->wayland_display,
+                             &mutter_rt_ui_v1_interface,
+                             META_MUTTER_RT_UI_VERSION, ui, bind_rt_ui);
+  meta_wayland_filter_manager_add_global (filter_manager, global,
+                                          rt_ui_filter, ui);
+
+  g_signal_connect (ui->context, "started", G_CALLBACK (context_started_cb), ui);
+  g_signal_connect (ui->context, "prepare-shutdown", G_CALLBACK (prepare_shutdown_cb), ui);
+  /* lives as long as the compositor */
+  g_object_set_data_full (G_OBJECT (compositor), "mutter-rt-ui", ui, NULL);
+}

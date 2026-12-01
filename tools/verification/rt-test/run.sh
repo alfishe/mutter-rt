@@ -1,0 +1,67 @@
+#!/bin/sh
+# Runs a command in the test container with the source tree mounted:
+#   tools/verification/rt-test/run.sh [--gpu] [--ui-libs] COMMAND...
+# The build directory is build-ct/ (separate from a host build). --gpu passes
+# the first GPU (its render node, and its primary node for a headless mutter
+# to find the render node through); with the
+# NVIDIA driver on the host, also its devices and its user space (EGL, GBM,
+# read-only from the host: it has to match the kernel module). --ui-libs
+# puts build-ct's (UI_LIBS_BUILD's) private libraries and typelibs (clutter, cogl, mtk, Meta) in
+# place of the system's mutter-14 directory, for the system gnome-shell on
+# this build (gnome-shell finds them there through its RUNPATH and its
+# compiled-in typelib directory, ahead of LD_LIBRARY_PATH/GI_TYPELIB_PATH).
+# The environment stays outside except the tests' switches (CADENCE_*,
+# UI_WRAP, CORE_WRAP, UI_OWN_MONITORS, PHASE, PLUGIN, RATE, SEED, TIMING) and
+# MUTTER_*: `CADENCE_DUMP=1 run.sh ... python3 shell_ui_test.py ...` works.
+set -eu
+cd "$(dirname "$0")/../../.."
+IMG=mutter-rt-test:24.04
+docker image inspect $IMG > /dev/null 2>&1 || docker build -t $IMG tools/verification/rt-test
+DEV=""
+if [ "${1:-}" = --gpu ]; then
+  shift
+  # the node's group (the host's render group, unknown in the image)
+  DEV="--device /dev/dri/renderD128 --group-add $(stat -c %g /dev/dri/renderD128)"
+  # a headless mutter finds the render node through the GPU's primary node
+  # and udev's database (read-only; without them, a renderer without a GPU:
+  # no dmabuf). Headless, mutter does no mode setting on it.
+  CARD=$(ls /sys/class/drm/renderD128/device/drm 2>/dev/null | grep '^card' | head -1)
+  [ -n "$CARD" ] && DEV="$DEV --device /dev/dri/$CARD"
+  [ -d /run/udev ] && DEV="$DEV -v /run/udev:/run/udev:ro"
+  if [ -e /dev/nvidiactl ]; then
+    for d in /dev/nvidia0 /dev/nvidiactl /dev/nvidia-modeset /dev/nvidia-uvm; do
+      [ -e $d ] && DEV="$DEV --device $d"
+    done
+    LIB=/usr/lib/x86_64-linux-gnu
+    for f in $LIB/libEGL_nvidia.so.* $LIB/libGLESv2_nvidia.so.* $LIB/libnvidia-*.so.* \
+             $LIB/gbm/nvidia-drm_gbm.so /usr/share/glvnd/egl_vendor.d/10_nvidia.json \
+             /usr/share/egl/egl_external_platform.d/*nvidia*.json; do
+      [ -e "$f" ] && DEV="$DEV -v $f:$f:ro"
+    done
+  fi
+fi
+LIBS=""
+if [ "${1:-}" = --ui-libs ]; then
+  shift
+  # links to the paths inside the container; UI_LIBS_BUILD: another build
+  UB=${UI_LIBS_BUILD:-build-ct}
+  L=$UB/ui-mutter-14
+  rm -rf $L && mkdir -p $L
+  for f in mtk/mtk/libmutter-mtk-14.so.0 mtk/mtk/Mtk-14.typelib \
+           cogl/cogl/libmutter-cogl-14.so.0 cogl/cogl/Cogl-14.typelib \
+           cogl/cogl-pango/libmutter-cogl-pango-14.so.0 cogl/cogl-pango/CoglPango-14.typelib \
+           clutter/clutter/libmutter-clutter-14.so.0 clutter/clutter/Clutter-14.typelib \
+           clutter/clutter/Cally-14.typelib src/Meta-14.typelib; do
+    ln -s /src/$UB/$f $L/
+  done
+  LIBS="-v $PWD/$L:/usr/lib/x86_64-linux-gnu/mutter-14:ro"
+fi
+# the tests' switches (docker passes no environment of ours): the ones
+# the verification scripts read, and MUTTER_* for the core and the UI
+ENVS=""
+for v in $(env | grep -oE '^(CADENCE_[A-Z_]*|UI_WRAP|CORE_WRAP|UI_OWN_MONITORS|PHASE|PLUGIN|RATE|SEED|TIMING|LP_[A-Z_]*|MUTTER_[A-Z0-9_]*)=' | tr -d =); do
+  ENVS="$ENVS -e $v"
+done
+exec docker run --rm --init $DEV $LIBS $ENVS --tmpfs /tmp:mode=1777 --tmpfs /run/user/1000:uid=1000,mode=700 \
+  -e XDG_RUNTIME_DIR=/run/user/1000 -v "$PWD:/src" "$IMG" \
+  sh -c 'mkdir -p /tmp/.X11-unix && chmod 1777 /tmp/.X11-unix && exec "$@"' sh "$@"
