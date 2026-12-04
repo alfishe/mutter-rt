@@ -165,8 +165,8 @@ ninja -C build-o2
   high-refresh and VRR monitors are still to come.
 - Ubuntu 24.04 (mutter 46) only. A port to 26.04 LTS (GNOME 50) is
   planned.
-- Some overview and zoom animations are not yet smooth. Decorations are
-  best effort by design.
+- The overview's closing ends with one late frame (the shell's JS that
+  tears the overview down). Decorations are best effort by design.
 - Extensions that reach deep into the compositor may need a shim.
 - Not meant for upstreaming. Ubuntu's security updates of mutter have to
   be rebased onto the fork.

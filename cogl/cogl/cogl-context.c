@@ -35,7 +35,7 @@
 #include "cogl/cogl-profile.h"
 #include "cogl/cogl-util.h"
 #include "cogl/cogl-context-private.h"
-#include "cogl/driver/gl/cogl-gl-fbo-pool.h"
+#include "cogl/driver/gl/cogl-gl-pool.h"
 #include "cogl/cogl-display-private.h"
 #include "cogl/cogl-renderer-private.h"
 #include "cogl/cogl-journal-private.h"
@@ -88,14 +88,15 @@ cogl_context_dispose (GObject *object)
   if (context->swap_callback_closures)
     g_hash_table_destroy (context->swap_callback_closures);
 
-  /* the pool's GL objects go with the GL context */
+  /* the pools' GL objects go with the GL context */
   while (!g_queue_is_empty (&context->fbo_pool))
     {
-      CoglGlFboPoolEntry *e = g_queue_pop_head (&context->fbo_pool);
+      CoglGlPoolEntry *e = g_queue_pop_head (&context->fbo_pool);
 
       g_list_free (e->renderbuffers);
       g_free (e);
     }
+  g_queue_clear_full (&context->texture_pool, g_free);
 
   if (context->journal_flush_attributes_array)
     g_array_free (context->journal_flush_attributes_array, TRUE);

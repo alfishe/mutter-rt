@@ -34,7 +34,7 @@
 #include "cogl/cogl-context-private.h"
 #include "cogl/cogl-framebuffer-private.h"
 #include "cogl/cogl-offscreen-private.h"
-#include "cogl/driver/gl/cogl-gl-fbo-pool.h"
+#include "cogl/driver/gl/cogl-gl-pool.h"
 #include "cogl/driver/gl/cogl-texture-gl-private.h"
 #include "cogl/driver/gl/cogl-util-gl-private.h"
 
@@ -43,7 +43,7 @@ typedef struct _CoglGlFbo
   GLuint fbo_handle;
   GList *renderbuffers;
   int samples_per_pixel;
-  /* what the pool matches on (cogl-gl-fbo-pool.h) */
+  /* what the pool matches on (cogl-gl-pool.h) */
   int width;
   int height;
   CoglOffscreenAllocateFlags flags;
@@ -370,11 +370,11 @@ static void
 fbo_pool_delete_expired (CoglContext *ctx,
                          GQueue      *expired)
 {
-  CoglGlFboPoolEntry *e;
+  CoglGlPoolEntry *e;
 
   while ((e = g_queue_pop_head (expired)))
     {
-      GLuint fbo = e->fbo_handle;
+      GLuint fbo = e->handle;
 
       GE (ctx, glDeleteFramebuffers (1, &fbo));
       delete_renderbuffers (ctx, e->renderbuffers);
@@ -392,15 +392,16 @@ fbo_pool_take (CoglContext                 *ctx,
                GList                      **renderbuffers)
 {
   GQueue expired = G_QUEUE_INIT;
-  CoglGlFboPoolEntry *e;
+  CoglGlPoolEntry *e;
   GLuint fbo = 0;
 
-  cogl_gl_fbo_pool_expire (&ctx->fbo_pool, g_get_monotonic_time (), &expired);
+  cogl_gl_pool_expire (&ctx->fbo_pool, COGL_GL_FBO_POOL_BOUNDS,
+                       g_get_monotonic_time (), &expired);
   fbo_pool_delete_expired (ctx, &expired);
-  e = cogl_gl_fbo_pool_take (&ctx->fbo_pool, width, height, flags);
+  e = cogl_gl_pool_take (&ctx->fbo_pool, width, height, flags);
   if (e)
     {
-      fbo = e->fbo_handle;
+      fbo = e->handle;
       *renderbuffers = e->renderbuffers;
       g_free (e);
     }
@@ -413,10 +414,10 @@ fbo_pool_put (CoglContext *ctx,
               CoglGlFbo   *gl_fbo)
 {
   GQueue expired = G_QUEUE_INIT;
-  CoglGlFboPoolEntry *e;
+  CoglGlPoolEntry *e;
 
-  if (!fbo_pool_enabled () || !gl_fbo->fbo_handle ||
-      !cogl_gl_fbo_pool_keeps (gl_fbo->width, gl_fbo->height, gl_fbo->n_samples))
+  if (!fbo_pool_enabled () || !gl_fbo->fbo_handle || gl_fbo->n_samples ||
+      !cogl_gl_pool_keeps (COGL_GL_FBO_POOL_BOUNDS, gl_fbo->width, gl_fbo->height))
     return FALSE;
 
   /* the texture is freed with its offscreen: no attachment may keep it */
@@ -425,16 +426,17 @@ fbo_pool_put (CoglContext *ctx,
   GE (ctx, glFramebufferTexture2D (GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
                                    GL_TEXTURE_2D, 0, 0));
 
-  e = g_new0 (CoglGlFboPoolEntry, 1);
+  e = g_new0 (CoglGlPoolEntry, 1);
   e->width = gl_fbo->width;
   e->height = gl_fbo->height;
-  e->flags = gl_fbo->flags;
-  e->fbo_handle = gl_fbo->fbo_handle;
+  e->key = gl_fbo->flags;
+  e->handle = gl_fbo->fbo_handle;
   e->renderbuffers = gl_fbo->renderbuffers;
   e->released_us = g_get_monotonic_time ();
   g_queue_push_head (&ctx->fbo_pool, e);
 
-  cogl_gl_fbo_pool_expire (&ctx->fbo_pool, e->released_us, &expired);
+  cogl_gl_pool_expire (&ctx->fbo_pool, COGL_GL_FBO_POOL_BOUNDS, e->released_us,
+                       &expired);
   fbo_pool_delete_expired (ctx, &expired);
 
   gl_fbo->fbo_handle = 0;
@@ -488,7 +490,7 @@ try_creating_fbo (CoglContext                 *ctx,
   ctx->current_draw_buffer_changes |= COGL_FRAMEBUFFER_STATE_BIND;
 
   /* a released FBO of this size and flags: its renderbuffers as they are,
-   * the texture attached anew (cogl-gl-fbo-pool.h) */
+   * the texture attached anew (cogl-gl-pool.h) */
   if (!n_samples && fbo_pool_enabled ())
     {
       GList *renderbuffers = NULL;

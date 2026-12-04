@@ -161,6 +161,19 @@ COGL_EXT_FUNCTION (void, glFramebufferTexture2DMultisampleIMG,
                     GLsizei          samples))
 COGL_EXT_END ()
 
+/* mutter-rt: a pooled texture cleared as a new one (cogl-gl-pool.h) */
+COGL_EXT_BEGIN (clear_texture, 4, 4,
+                0,
+                "ARB:\0EXT\0",
+                "clear_texture\0")
+COGL_EXT_FUNCTION (void, glClearTexImage,
+                   (GLuint      texture,
+                    GLint       level,
+                    GLenum      format,
+                    GLenum      type,
+                    const void *data))
+COGL_EXT_END ()
+
 COGL_EXT_BEGIN (ARB_sampler_objects, 3, 3,
                 COGL_EXT_IN_GLES3,
                 "ARB:\0",

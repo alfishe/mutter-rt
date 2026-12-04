@@ -23,7 +23,8 @@ with the core's (rt-mirror-dump -1, a new client's whole state):
              leave it free)
   overview   the overview opens and closes on mirrors, with an actor per
              window
-  cadence    the overview's animation as the core shows it (the core's
+  cadence    the overview's opening, closing, and the zoom into a chosen
+             window from it, as the core shows them (the core's
              presentations of new frames of the UI's above layer,
              MUTTER_DEBUG=render): a frame every refresh, no frame shown
              twice (an interval of 1.5 refreshes or more) but in the first
@@ -547,17 +548,29 @@ def overview_cadence():
     gaps = edge = 0
     total, show, render, wait, core = [], [], [], [], []
     first_steps = []
+    dumped = {}
     timeouts0 = frame_timeouts()
     ev(DISPATCH_JS)
     for i in range(CADENCE_RUNS):
-        for what in ('show', 'hide'):
+        # the opening and the closing; then the zoom into a window chosen
+        # in the overview (a click on it: Main.activateWindow, the overview
+        # closes onto it), the other of A and B each run
+        chosen = 'AB'[i % 2]
+        for what in ('show', 'hide', 'show', 'zoom'):
             # CLOCK_MONOTONIC, the core's clock (time.monotonic on Linux)
             t0 = time.monotonic() * 1e6
-            ev('Main.overview.%s()' % what)
+            if what == 'zoom':
+                call(chosen, 'Main.activateWindow(w)')
+            else:
+                ev('Main.overview.%s()' % what)
             # nothing asked of the shell while it animates (an Eval is JS
             # on its main loop)
             time.sleep(1.2)
-            converge('overview %s %d' % (what, i), 10, lambda c, u: u['overview'] == (what == 'show'))
+            if what == 'zoom':
+                converge('zoom into %s %d' % (chosen, i), 10,
+                         lambda c, u: not u['overview'] and u['F'] == ui_win(u, chosen)['id'])
+            else:
+                converge('overview %s %d' % (what, i), 10, lambda c, u: u['overview'] == (what == 'show'))
             d = ev('(() => { const r = global._rtDispatch; global._rtDispatch = []; return r; })()') or []
             dp = ev('(() => { const r = global._rtPhases; global._rtPhases = []; return r; })()') or []
             a = animation([f for f in shown() if f[0] > t0])
@@ -565,7 +578,9 @@ def overview_cadence():
                 # the frames' timeline, µs: the UI's frame starts, their
                 # phases [start, updated, painted], and the core's (shown,
                 # committed, painted) of each frame shown
-                with open(os.path.join(R, 'cadence-%s%d.json' % (what, i)), 'w') as f:
+                with open(os.path.join(R, 'cadence-%s%d%s.json' % (
+                        what, i, 'z' if what == 'show' and dumped.get(i) else '')), 'w') as f:
+                    dumped[i] = True
                     json.dump(dict(starts=d, phases=dp, shown=painted_too(t0)), f)
             t = [f[0] for f in a]
             iv = [round((y - x) / 1000, 1) for x, y in zip(t, t[1:])]
@@ -616,7 +631,7 @@ def overview_cadence():
     # (not checked: the core's own frames start at a phase of their own on
     # a virtual monitor, with other clients drawing)
     log('  cadence: frames shown twice inside the animations: %d in %d transitions '
-        '(%d in first or last intervals)' % (gaps, 2 * CADENCE_RUNS, edge))
+        '(%d in first or last intervals)' % (gaps, 4 * CADENCE_RUNS, edge))
     # the frame that starts the opening builds the overview (30-40 ms at
     # 60 Hz): counted in full, the second frame jumped half the way (first
     # step 4-11 times the second); capped at a refresh, the steps are even

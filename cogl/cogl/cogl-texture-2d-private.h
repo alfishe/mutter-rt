@@ -58,6 +58,9 @@ struct _CoglTexture2D
   GLenum gl_legacy_texobj_mag_filter;
   GLint gl_legacy_texobj_wrap_mode_s;
   GLint gl_legacy_texobj_wrap_mode_t;
+  /* mutter-rt: allocated by size (no data, no EGL image), so it may wait in
+   * the texture pool when freed (driver/gl/cogl-gl-pool.h) */
+  gboolean gl_pool_fit;
   CoglTexturePixel first_pixel;
 
   struct {

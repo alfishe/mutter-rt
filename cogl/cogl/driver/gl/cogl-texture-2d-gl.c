@@ -43,6 +43,7 @@
 #include "cogl/driver/gl/cogl-texture-gl-private.h"
 #include "cogl/driver/gl/cogl-pipeline-opengl-private.h"
 #include "cogl/driver/gl/cogl-util-gl-private.h"
+#include "cogl/driver/gl/cogl-gl-pool.h"
 
 #if defined (HAVE_EGL)
 
@@ -59,10 +60,109 @@
 
 #endif /* defined (HAVE_EGL) */
 
+/* MUTTER_RT_TEXTURE_POOL=0: every texture gets a new GL texture, as in
+ * stock (A/B). Without glClearTexImage (GL 4.4, ARB/EXT_clear_texture) a
+ * pooled texture could not start cleared as a new one does: no pool. */
+static gboolean
+texture_pool_enabled (CoglContext *ctx)
+{
+  static int enabled = -1;
+
+  if (enabled < 0)
+    enabled = g_strcmp0 (g_getenv ("MUTTER_RT_TEXTURE_POOL"), "0") != 0;
+  return enabled && ctx->glClearTexImage != NULL;
+}
+
+static void
+texture_pool_delete_expired (GQueue *expired)
+{
+  CoglGlPoolEntry *e;
+
+  while ((e = g_queue_pop_head (expired)))
+    {
+      _cogl_delete_gl_texture (e->handle);
+      g_free (e);
+    }
+}
+
+/* keeps a released texture for a texture of its size and format: TRUE
+ * when it took it */
+static gboolean
+texture_pool_put (CoglTexture2D *tex_2d)
+{
+  CoglTexture *tex = COGL_TEXTURE (tex_2d);
+  CoglContext *ctx = cogl_texture_get_context (tex);
+  int width = cogl_texture_get_width (tex);
+  int height = cogl_texture_get_height (tex);
+  GQueue expired = G_QUEUE_INIT;
+  CoglGlPoolEntry *e;
+
+  /* one level (no mipmaps), and the texture's own filters (an offscreen
+   * sets nearest ones, a draw without sampler objects the pipeline's) not
+   * a mipmap filter, which brings a LOD bias along */
+  if (!tex_2d->gl_pool_fit || !texture_pool_enabled (ctx) ||
+      cogl_texture_get_max_level_set (tex) != 0 ||
+      (tex_2d->gl_legacy_texobj_min_filter != GL_LINEAR &&
+       tex_2d->gl_legacy_texobj_min_filter != GL_NEAREST) ||
+      !cogl_gl_pool_keeps (COGL_GL_TEXTURE_POOL_BOUNDS, width, height))
+    return FALSE;
+
+  e = g_new0 (CoglGlPoolEntry, 1);
+  e->width = width;
+  e->height = height;
+  e->key = tex_2d->internal_format;
+  e->handle = tex_2d->gl_texture;
+  e->filters[0] = tex_2d->gl_legacy_texobj_min_filter;
+  e->filters[1] = tex_2d->gl_legacy_texobj_mag_filter;
+  e->released_us = g_get_monotonic_time ();
+  g_queue_push_head (&ctx->texture_pool, e);
+
+  cogl_gl_pool_expire (&ctx->texture_pool, COGL_GL_TEXTURE_POOL_BOUNDS,
+                       e->released_us, &expired);
+  texture_pool_delete_expired (&expired);
+  tex_2d->gl_texture = 0;
+  return TRUE;
+}
+
+/* a released texture of this size and format, cleared to zeros (a new
+ * GL texture is undefined; NVIDIA's has the last deleted one's contents or
+ * garbage), its own filters in FILTERS (what cogl assumes set); or 0 */
+static GLuint
+texture_pool_take (CoglContext     *ctx,
+                   int              width,
+                   int              height,
+                   CoglPixelFormat  internal_format,
+                   GLenum           gl_format,
+                   GLenum           gl_type,
+                   GLenum          *filters)
+{
+  GQueue expired = G_QUEUE_INIT;
+  CoglGlPoolEntry *e;
+  GLuint gl_texture;
+
+  if (!texture_pool_enabled (ctx) ||
+      !cogl_gl_pool_keeps (COGL_GL_TEXTURE_POOL_BOUNDS, width, height))
+    return 0;
+
+  cogl_gl_pool_expire (&ctx->texture_pool, COGL_GL_TEXTURE_POOL_BOUNDS,
+                       g_get_monotonic_time (), &expired);
+  texture_pool_delete_expired (&expired);
+  e = cogl_gl_pool_take (&ctx->texture_pool, width, height, internal_format);
+  if (!e)
+    return 0;
+
+  gl_texture = e->handle;
+  filters[0] = e->filters[0];
+  filters[1] = e->filters[1];
+  g_free (e);
+  GE (ctx, glClearTexImage (gl_texture, 0, gl_format, gl_type, NULL));
+  return gl_texture;
+}
+
 void
 _cogl_texture_2d_gl_free (CoglTexture2D *tex_2d)
 {
-  if (tex_2d->gl_texture)
+  if (tex_2d->gl_texture && !texture_pool_put (tex_2d))
     _cogl_delete_gl_texture (tex_2d->gl_texture);
 
 #if defined (HAVE_EGL)
@@ -135,6 +235,7 @@ allocate_with_size (CoglTexture2D *tex_2d,
   GLenum gl_format;
   GLenum gl_type;
   GLenum gl_texture;
+  GLenum filters[2];
 
   internal_format =
     _cogl_texture_determine_internal_format (tex, loader->src.sized.format);
@@ -156,6 +257,21 @@ allocate_with_size (CoglTexture2D *tex_2d,
                                           &gl_intformat,
                                           &gl_format,
                                           &gl_type);
+
+  /* a released one of this size and format (cogl-gl-pool.h) */
+  gl_texture = texture_pool_take (ctx, width, height, internal_format,
+                                  gl_format, gl_type, filters);
+  if (gl_texture)
+    {
+      tex_2d->gl_texture = gl_texture;
+      tex_2d->gl_legacy_texobj_min_filter = filters[0];
+      tex_2d->gl_legacy_texobj_mag_filter = filters[1];
+      tex_2d->gl_internal_format = gl_intformat;
+      tex_2d->internal_format = internal_format;
+      tex_2d->gl_pool_fit = TRUE;
+      _cogl_texture_set_allocated (tex, internal_format, width, height);
+      return TRUE;
+    }
 
   gl_texture = ctx->texture_driver->gen (ctx, GL_TEXTURE_2D, internal_format);
 
@@ -180,6 +296,7 @@ allocate_with_size (CoglTexture2D *tex_2d,
   tex_2d->gl_internal_format = gl_intformat;
 
   tex_2d->internal_format = internal_format;
+  tex_2d->gl_pool_fit = TRUE;
 
   _cogl_texture_set_allocated (tex, internal_format, width, height);
 
@@ -362,6 +479,8 @@ cogl_texture_2d_gl_bind_egl_image (CoglTexture2D *tex_2d,
                                    tex_2d->gl_texture);
   _cogl_gl_util_clear_gl_errors (ctx);
 
+  /* its storage is the image's now: not for the pool */
+  tex_2d->gl_pool_fit = FALSE;
   ctx->glEGLImageTargetTexture2D (GL_TEXTURE_2D, image);
   if (_cogl_gl_util_get_error (ctx) != GL_NO_ERROR)
     {

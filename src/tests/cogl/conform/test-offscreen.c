@@ -230,6 +230,108 @@ test_reuse (TestState *state)
   g_object_unref (tex_a);
 }
 
+/* draws TEX (2x1) over DST with FILTER and returns the pixel in its middle */
+static void
+draw_stretched (CoglFramebuffer       *dst,
+                CoglTexture           *tex,
+                CoglPipelineFilter     filter,
+                uint8_t               *pixel)
+{
+  CoglPipeline *pipeline = cogl_pipeline_new (test_ctx);
+
+  cogl_pipeline_set_layer_texture (pipeline, 0, tex);
+  cogl_pipeline_set_layer_filters (pipeline, 0, filter, filter);
+  cogl_framebuffer_draw_rectangle (dst, pipeline, -1, -1, 1, 1);
+  cogl_framebuffer_read_pixels (dst, 8, 8, 1, 1,
+                                COGL_PIXEL_FORMAT_RGBA_8888_PRE, pixel);
+  g_object_unref (pipeline);
+}
+
+/* mutter-rt: a released texture waits in a pool for one of its size and
+ * format (driver/gl/cogl-gl-pool.h). The next one starts cleared to zeros
+ * (a new GL texture is undefined: NVIDIA gives the names and the storage of
+ * deleted ones back, contents and all) and is sampled with the filters its
+ * pipeline asks for (linear), not the ones its last owner drew with. The
+ * GL name is no proof of the pool (the driver reuses names too): contents
+ * are checked with the pool on (MUTTER_RT_TEXTURE_POOL unset) */
+static void
+test_texture_pool (TestState *state)
+{
+  uint8_t texels[2 * 4] = { 0xff, 0x00, 0x00, 0xff, 0x00, 0x00, 0xff, 0xff };
+  unsigned int handle_a, handle_b, target;
+  CoglTexture *tex, *dst_tex, *other;
+  CoglOffscreen *offscreen, *dst;
+  CoglPipeline *solid;
+  uint8_t data[16 * 4 * 16];
+  uint8_t pixel[4];
+  CoglColor red;
+  int x, y;
+
+  /* contents */
+  cogl_color_init_from_4f (&red, 1.0, 0.0, 0.0, 1.0);
+  tex = cogl_texture_2d_new_with_size (test_ctx, 16, 16);
+  offscreen = cogl_offscreen_new_with_texture (tex);
+  cogl_framebuffer_clear (COGL_FRAMEBUFFER (offscreen), COGL_BUFFER_BIT_COLOR, &red);
+  test_utils_check_region (COGL_FRAMEBUFFER (offscreen), 1, 1, 14, 14, 0xff0000ff);
+  cogl_texture_get_gl_texture (tex, &handle_a, &target);
+  g_object_unref (offscreen);
+  g_object_unref (tex);
+
+  tex = cogl_texture_2d_new_with_size (test_ctx, 16, 16);
+  g_assert_true (cogl_texture_allocate (tex, NULL));
+  cogl_texture_get_gl_texture (tex, &handle_b, &target);
+  g_test_message ("texture pool: 16x16 same name %d", handle_b == handle_a);
+  if (handle_b == handle_a &&
+      g_strcmp0 (g_getenv ("MUTTER_RT_TEXTURE_POOL"), "0") != 0)
+    {
+      cogl_texture_get_data (tex, COGL_PIXEL_FORMAT_RGBA_8888_PRE, 16 * 4, data);
+      for (y = 0; y < 16; y++)
+        for (x = 0; x < 16; x++)
+          test_utils_compare_pixel_and_alpha (data + x * 4 + y * 16 * 4, 0x00000000);
+    }
+  g_object_unref (tex);
+
+  /* filters: red and blue stretched over 16 pixels, linear in between */
+  dst_tex = cogl_texture_2d_new_with_size (test_ctx, 16, 16);
+  dst = cogl_offscreen_new_with_texture (dst_tex);
+  other = cogl_texture_2d_new_from_data (test_ctx, 1, 1,
+                                         COGL_PIXEL_FORMAT_RGBA_8888_PRE, 4,
+                                         texels, NULL);
+  solid = cogl_pipeline_new (test_ctx);
+  cogl_pipeline_set_layer_texture (solid, 0, other);
+
+  tex = cogl_texture_2d_new_with_size (test_ctx, 2, 1);
+  cogl_texture_set_region (tex, 0, 0, 0, 0, 2, 1, 2, 1,
+                           COGL_PIXEL_FORMAT_RGBA_8888_PRE, 8, texels);
+  draw_stretched (COGL_FRAMEBUFFER (dst), tex, COGL_PIPELINE_FILTER_NEAREST, pixel);
+  g_assert_true ((pixel[0] == 0xff && pixel[2] == 0) || (pixel[0] == 0 && pixel[2] == 0xff));
+  cogl_texture_get_gl_texture (tex, &handle_a, &target);
+  g_object_unref (tex);
+  /* the context holds the last pipeline drawn with and texture unit 0
+   * its layer (and so the texture): another texture's draw lets it go */
+  cogl_framebuffer_draw_rectangle (COGL_FRAMEBUFFER (dst), solid, -1, -1, 1, 1);
+  cogl_framebuffer_read_pixels (COGL_FRAMEBUFFER (dst), 8, 8, 1, 1,
+                                COGL_PIXEL_FORMAT_RGBA_8888_PRE, pixel);
+
+  tex = cogl_texture_2d_new_with_size (test_ctx, 2, 1);
+  cogl_texture_set_region (tex, 0, 0, 0, 0, 2, 1, 2, 1,
+                           COGL_PIXEL_FORMAT_RGBA_8888_PRE, 8, texels);
+  cogl_texture_get_gl_texture (tex, &handle_b, &target);
+  draw_stretched (COGL_FRAMEBUFFER (dst), tex, COGL_PIPELINE_FILTER_LINEAR, pixel);
+  g_test_message ("texture pool: 2x1 same name %d, middle pixel %02x %02x %02x",
+                  handle_b == handle_a, pixel[0], pixel[1], pixel[2]);
+  g_assert_cmpint (pixel[0], >, 0x40);
+  g_assert_cmpint (pixel[0], <, 0xc0);
+  g_assert_cmpint (pixel[2], >, 0x40);
+  g_assert_cmpint (pixel[2], <, 0xc0);
+  g_object_unref (tex);
+
+  g_object_unref (solid);
+  g_object_unref (other);
+  g_object_unref (dst);
+  g_object_unref (dst_tex);
+}
+
 static void
 test_offscreen (void)
 {
@@ -241,6 +343,7 @@ test_offscreen (void)
   test_paint (&state);
   test_flush (&state);
   test_reuse (&state);
+  test_texture_pool (&state);
 
   if (cogl_test_verbose ())
     g_print ("OK\n");
