@@ -34,6 +34,7 @@
 #include "cogl/cogl-context-private.h"
 #include "cogl/cogl-framebuffer-private.h"
 #include "cogl/cogl-offscreen-private.h"
+#include "cogl/driver/gl/cogl-gl-fbo-pool.h"
 #include "cogl/driver/gl/cogl-texture-gl-private.h"
 #include "cogl/driver/gl/cogl-util-gl-private.h"
 
@@ -42,6 +43,11 @@ typedef struct _CoglGlFbo
   GLuint fbo_handle;
   GList *renderbuffers;
   int samples_per_pixel;
+  /* what the pool matches on (cogl-gl-fbo-pool.h) */
+  int width;
+  int height;
+  CoglOffscreenAllocateFlags flags;
+  int n_samples;
 } CoglGlFbo;
 
 struct _CoglGlFramebufferFbo
@@ -349,6 +355,93 @@ delete_renderbuffers (CoglContext *ctx,
   g_list_free (renderbuffers);
 }
 
+/* MUTTER_RT_FBO_POOL=0: every offscreen gets a new FBO, as in stock (A/B) */
+static gboolean
+fbo_pool_enabled (void)
+{
+  static int enabled = -1;
+
+  if (enabled < 0)
+    enabled = g_strcmp0 (g_getenv ("MUTTER_RT_FBO_POOL"), "0") != 0;
+  return enabled;
+}
+
+static void
+fbo_pool_delete_expired (CoglContext *ctx,
+                         GQueue      *expired)
+{
+  CoglGlFboPoolEntry *e;
+
+  while ((e = g_queue_pop_head (expired)))
+    {
+      GLuint fbo = e->fbo_handle;
+
+      GE (ctx, glDeleteFramebuffers (1, &fbo));
+      delete_renderbuffers (ctx, e->renderbuffers);
+      g_free (e);
+    }
+}
+
+/* a released FBO of this size and flags, its texture attachment cleared,
+ * or 0 */
+static GLuint
+fbo_pool_take (CoglContext                 *ctx,
+               int                          width,
+               int                          height,
+               CoglOffscreenAllocateFlags   flags,
+               GList                      **renderbuffers)
+{
+  GQueue expired = G_QUEUE_INIT;
+  CoglGlFboPoolEntry *e;
+  GLuint fbo = 0;
+
+  cogl_gl_fbo_pool_expire (&ctx->fbo_pool, g_get_monotonic_time (), &expired);
+  fbo_pool_delete_expired (ctx, &expired);
+  e = cogl_gl_fbo_pool_take (&ctx->fbo_pool, width, height, flags);
+  if (e)
+    {
+      fbo = e->fbo_handle;
+      *renderbuffers = e->renderbuffers;
+      g_free (e);
+    }
+  return fbo;
+}
+
+/* keeps the FBO for an offscreen of the same size: TRUE when it took it */
+static gboolean
+fbo_pool_put (CoglContext *ctx,
+              CoglGlFbo   *gl_fbo)
+{
+  GQueue expired = G_QUEUE_INIT;
+  CoglGlFboPoolEntry *e;
+
+  if (!fbo_pool_enabled () || !gl_fbo->fbo_handle ||
+      !cogl_gl_fbo_pool_keeps (gl_fbo->width, gl_fbo->height, gl_fbo->n_samples))
+    return FALSE;
+
+  /* the texture is freed with its offscreen: no attachment may keep it */
+  ctx->current_draw_buffer_changes |= COGL_FRAMEBUFFER_STATE_BIND;
+  GE (ctx, glBindFramebuffer (GL_FRAMEBUFFER, gl_fbo->fbo_handle));
+  GE (ctx, glFramebufferTexture2D (GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                   GL_TEXTURE_2D, 0, 0));
+
+  e = g_new0 (CoglGlFboPoolEntry, 1);
+  e->width = gl_fbo->width;
+  e->height = gl_fbo->height;
+  e->flags = gl_fbo->flags;
+  e->fbo_handle = gl_fbo->fbo_handle;
+  e->renderbuffers = gl_fbo->renderbuffers;
+  e->released_us = g_get_monotonic_time ();
+  g_queue_push_head (&ctx->fbo_pool, e);
+
+  cogl_gl_fbo_pool_expire (&ctx->fbo_pool, e->released_us, &expired);
+  fbo_pool_delete_expired (ctx, &expired);
+
+  gl_fbo->fbo_handle = 0;
+  gl_fbo->renderbuffers = NULL;
+  return TRUE;
+}
+
 /*
  * NB: This function may be called with a standalone GLES2 context
  * bound so we can create a shadow framebuffer that wraps the same
@@ -394,6 +487,37 @@ try_creating_fbo (CoglContext                 *ctx,
    * rebound again before drawing. */
   ctx->current_draw_buffer_changes |= COGL_FRAMEBUFFER_STATE_BIND;
 
+  /* a released FBO of this size and flags: its renderbuffers as they are,
+   * the texture attached anew (cogl-gl-fbo-pool.h) */
+  if (!n_samples && fbo_pool_enabled ())
+    {
+      GList *renderbuffers = NULL;
+      GLuint fbo = fbo_pool_take (ctx, texture_level_width,
+                                  texture_level_height, flags,
+                                  &renderbuffers);
+
+      if (fbo)
+        {
+          GE (ctx, glBindFramebuffer (GL_FRAMEBUFFER, fbo));
+          GE (ctx, glFramebufferTexture2D (GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                           tex_gl_target, tex_gl_handle,
+                                           texture_level));
+          if (ctx->glCheckFramebufferStatus (GL_FRAMEBUFFER) ==
+              GL_FRAMEBUFFER_COMPLETE)
+            {
+              gl_fbo->fbo_handle = fbo;
+              gl_fbo->renderbuffers = renderbuffers;
+              gl_fbo->width = texture_level_width;
+              gl_fbo->height = texture_level_height;
+              gl_fbo->flags = flags;
+              gl_fbo->n_samples = 0;
+              return TRUE;
+            }
+          GE (ctx, glDeleteFramebuffers (1, &fbo));
+          delete_renderbuffers (ctx, renderbuffers);
+        }
+    }
+
   /* Generate framebuffer */
   ctx->glGenFramebuffers (1, &gl_fbo->fbo_handle);
   GE (ctx, glBindFramebuffer (GL_FRAMEBUFFER, gl_fbo->fbo_handle));
@@ -433,6 +557,11 @@ try_creating_fbo (CoglContext                 *ctx,
 
       return FALSE;
     }
+
+  gl_fbo->width = texture_level_width;
+  gl_fbo->height = texture_level_height;
+  gl_fbo->flags = flags;
+  gl_fbo->n_samples = n_samples;
 
   /* Update the real number of samples_per_pixel now that we have a
    * complete framebuffer */
@@ -612,6 +741,8 @@ cogl_gl_framebuffer_fbo_dispose (GObject *object)
   CoglFramebuffer *framebuffer =
     cogl_framebuffer_driver_get_framebuffer (driver);
   CoglContext *ctx = cogl_framebuffer_get_context (framebuffer);
+
+  fbo_pool_put (ctx, &gl_framebuffer_fbo->gl_fbo);
 
   delete_renderbuffers (ctx, gl_framebuffer_fbo->gl_fbo.renderbuffers);
   gl_framebuffer_fbo->gl_fbo.renderbuffers = NULL;

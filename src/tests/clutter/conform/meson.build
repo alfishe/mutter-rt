@@ -37,6 +37,7 @@ clutter_conform_tests_general_tests = [
   'event-delivery',
   'frame-clock',
   'frame-clock-estimate',
+  'fbo-pool',
   'frame-clock-timeline',
   'timeline-first-step',
   'grab',

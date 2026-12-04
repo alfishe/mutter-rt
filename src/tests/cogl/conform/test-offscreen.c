@@ -194,6 +194,42 @@ test_flush (TestState *state)
   g_object_unref (pipeline);
 }
 
+/* mutter-rt: a released offscreen's FBO waits in a pool for one of its size
+ * (driver/gl/cogl-gl-fbo-pool.h): the next offscreen draws into its own
+ * texture only, and the texture the FBO had keeps its contents */
+static void
+test_reuse (TestState *state)
+{
+  CoglTexture *tex_a, *tex_b;
+  CoglOffscreen *offscreen_a, *offscreen_b;
+  CoglColor red, green;
+  uint8_t data[16 * 4 * 16];
+  int x, y;
+
+  cogl_color_init_from_4f (&red, 1.0, 0.0, 0.0, 1.0);
+  cogl_color_init_from_4f (&green, 0.0, 1.0, 0.0, 1.0);
+
+  tex_a = cogl_texture_2d_new_with_size (test_ctx, 16, 16);
+  offscreen_a = cogl_offscreen_new_with_texture (tex_a);
+  cogl_framebuffer_clear (COGL_FRAMEBUFFER (offscreen_a), COGL_BUFFER_BIT_COLOR, &red);
+  test_utils_check_region (COGL_FRAMEBUFFER (offscreen_a), 1, 1, 14, 14, 0xff0000ff);
+  g_object_unref (offscreen_a);
+
+  tex_b = cogl_texture_2d_new_with_size (test_ctx, 16, 16);
+  offscreen_b = cogl_offscreen_new_with_texture (tex_b);
+  cogl_framebuffer_clear (COGL_FRAMEBUFFER (offscreen_b), COGL_BUFFER_BIT_COLOR, &green);
+  test_utils_check_region (COGL_FRAMEBUFFER (offscreen_b), 1, 1, 14, 14, 0x00ff00ff);
+
+  cogl_texture_get_data (tex_a, COGL_PIXEL_FORMAT_RGBA_8888_PRE, 16 * 4, data);
+  for (y = 1; y < 15; y++)
+    for (x = 1; x < 15; x++)
+      test_utils_compare_pixel (data + x * 4 + y * 16 * 4, 0xff0000ff);
+
+  g_object_unref (offscreen_b);
+  g_object_unref (tex_b);
+  g_object_unref (tex_a);
+}
+
 static void
 test_offscreen (void)
 {
@@ -204,6 +240,7 @@ test_offscreen (void)
 
   test_paint (&state);
   test_flush (&state);
+  test_reuse (&state);
 
   if (cogl_test_verbose ())
     g_print ("OK\n");
