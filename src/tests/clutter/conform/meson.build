@@ -36,6 +36,7 @@ clutter_conform_tests_general_tests = [
   'color',
   'event-delivery',
   'frame-clock',
+  'frame-clock-estimate',
   'frame-clock-timeline',
   'grab',
   'gesture',

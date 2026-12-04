@@ -19,9 +19,11 @@
 #include "config.h"
 
 #include <glib.h>
+#include <glib/gstdio.h>
 
 #include "backends/native/meta-kms-utils.h"
 #include "backends/native/meta-kms-update.h"
+#include "backends/native/meta-udev.h"
 
 typedef struct {
   drmModeModeInfo drm_mode;
@@ -247,8 +249,47 @@ meta_test_kms_update_fixed16 (void)
 }
 
 static void
+meta_test_udev_vkms_faux_name (void)
+{
+  g_autoptr (GError) error = NULL;
+  g_autofree char *root = NULL;
+  g_autofree char *group = NULL;
+  g_autofree char *file = NULL;
+
+  root = g_dir_make_tmp ("mutter-vkms-XXXXXX", &error);
+  g_assert_no_error (error);
+  group = g_build_filename (root, "vkms", "rt2", NULL);
+  g_assert_cmpint (g_mkdir_with_parents (group, 0700), ==, 0);
+  file = g_build_filename (root, "vkms", "plain", NULL);
+  g_assert_true (g_file_set_contents (file, "", 0, &error));
+
+  /* the default device, with or without configfs */
+  g_assert_true (meta_udev_is_vkms_faux_name ("vkms", root));
+  g_assert_true (meta_udev_is_vkms_faux_name ("vkms", "/nonexistent"));
+  /* a configfs device */
+  g_assert_true (meta_udev_is_vkms_faux_name ("rt2", root));
+  /* another faux device, a file, names escaping the group directory */
+  g_assert_false (meta_udev_is_vkms_faux_name ("vgem", root));
+  g_assert_false (meta_udev_is_vkms_faux_name ("plain", root));
+  g_assert_false (meta_udev_is_vkms_faux_name ("", root));
+  g_assert_false (meta_udev_is_vkms_faux_name (NULL, root));
+  g_assert_false (meta_udev_is_vkms_faux_name (".", root));
+  g_assert_false (meta_udev_is_vkms_faux_name ("..", root));
+  g_assert_false (meta_udev_is_vkms_faux_name ("rt2/..", root));
+
+  g_remove (file);
+  g_rmdir (group);
+  g_free (group);
+  group = g_build_filename (root, "vkms", NULL);
+  g_rmdir (group);
+  g_rmdir (root);
+}
+
+static void
 init_kms_utils_tests (void)
 {
+  g_test_add_func ("/backends/native/udev/vkms-faux-name",
+                   meta_test_udev_vkms_faux_name);
   g_test_add_func ("/backends/native/kms/refresh-rate",
                    meta_test_kms_refresh_rate);
   g_test_add_func ("/backends/native/kms/vblank-duration",

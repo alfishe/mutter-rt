@@ -16,6 +16,10 @@ export MALLOC_PERTURB_="123"
 
 mkdir -p -m 700 $XDG_RUNTIME_DIR
 
+# Distribution kernels build vkms as a module; a kernel with it built in
+# needs nothing here
+modprobe vkms 2>/dev/null || true
+
 glib-compile-schemas $GSETTINGS_SCHEMA_DIR
 
 status=0

@@ -11,7 +11,7 @@
 # this build (gnome-shell finds them there through its RUNPATH and its
 # compiled-in typelib directory, ahead of LD_LIBRARY_PATH/GI_TYPELIB_PATH).
 # The environment stays outside except the tests' switches (CADENCE_*,
-# UI_WRAP, CORE_WRAP, UI_OWN_MONITORS, PHASE, PLUGIN, RATE, SEED, TIMING) and
+# UI_WRAP, CORE_WRAP, UI_OWN_MONITORS, MONITOR_SIZE, CLUTTER_DEBUG, PHASE, PLUGIN, RATE, SEED, TIMING) and
 # MUTTER_*: `CADENCE_DUMP=1 run.sh ... python3 shell_ui_test.py ...` works.
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -59,7 +59,7 @@ fi
 # the tests' switches (docker passes no environment of ours): the ones
 # the verification scripts read, and MUTTER_* for the core and the UI
 ENVS=""
-for v in $(env | grep -oE '^(CADENCE_[A-Z_]*|UI_WRAP|CORE_WRAP|UI_OWN_MONITORS|PHASE|PLUGIN|RATE|SEED|TIMING|LP_[A-Z_]*|MUTTER_[A-Z0-9_]*)=' | tr -d =); do
+for v in $(env | grep -oE '^(CADENCE_[A-Z_]*|UI_WRAP|CORE_WRAP|UI_OWN_MONITORS|MONITOR_SIZE|CLUTTER_DEBUG|PHASE|PLUGIN|RATE|SEED|TIMING|LP_[A-Z_]*|MUTTER_[A-Z0-9_]*)=' | tr -d =); do
   ENVS="$ENVS -e $v"
 done
 exec docker run --rm --init $DEV $LIBS $ENVS --tmpfs /tmp:mode=1777 --tmpfs /run/user/1000:uid=1000,mode=700 \

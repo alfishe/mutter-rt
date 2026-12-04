@@ -38,6 +38,10 @@ gboolean meta_is_udev_device_ignore (GUdevDevice *device);
 
 gboolean meta_is_udev_test_device (GUdevDevice *device);
 
+META_EXPORT_TEST
+gboolean meta_udev_is_vkms_faux_name (const char *name,
+                                      const char *configfs_root);
+
 gboolean meta_is_udev_device_preferred_primary (GUdevDevice *device);
 
 gboolean meta_udev_is_drm_device (MetaUdev    *udev,

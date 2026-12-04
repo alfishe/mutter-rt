@@ -18,6 +18,8 @@
 
 #include "config.h"
 
+#include <string.h>
+
 #include "backends/native/meta-udev.h"
 
 #include "backends/native/meta-backend-native.h"
@@ -113,11 +115,45 @@ meta_is_udev_device_ignore (GUdevDevice *device)
   return meta_has_udev_device_tag (device, "mutter-device-ignore");
 }
 
+/*
+ * Since Linux 6.15 vkms sits on the faux bus, without an ID_PATH: the default
+ * device is /devices/faux/vkms, a device made through configfs is
+ * /devices/faux/<group> with <group> under <configfs_root>/vkms. Faux devices
+ * carry no driver name of their own, so the configfs group is what tells a
+ * vkms device from another faux one.
+ */
+gboolean
+meta_udev_is_vkms_faux_name (const char *name,
+                             const char *configfs_root)
+{
+  g_autofree char *group = NULL;
+
+  if (!name || !*name || strchr (name, '/') ||
+      g_str_equal (name, ".") || g_str_equal (name, ".."))
+    return FALSE;
+
+  if (g_str_equal (name, "vkms"))
+    return TRUE;
+
+  group = g_build_filename (configfs_root, "vkms", name, NULL);
+  return g_file_test (group, G_FILE_TEST_IS_DIR);
+}
+
 gboolean
 meta_is_udev_test_device (GUdevDevice *device)
 {
-  return g_strcmp0 (g_udev_device_get_property (device, "ID_PATH"),
-                    "platform-vkms") == 0;
+  g_autoptr (GUdevDevice) faux_device = NULL;
+
+  if (g_strcmp0 (g_udev_device_get_property (device, "ID_PATH"),
+                 "platform-vkms") == 0)
+    return TRUE;
+
+  faux_device = g_udev_device_get_parent_with_subsystem (device, "faux", NULL);
+  if (!faux_device)
+    return FALSE;
+
+  return meta_udev_is_vkms_faux_name (g_udev_device_get_name (faux_device),
+                                      "/sys/kernel/config");
 }
 
 gboolean

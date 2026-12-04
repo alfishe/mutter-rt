@@ -110,6 +110,10 @@ void clutter_frame_clock_set_triple_buffering_allowed (ClutterFrameClock *frame_
                                                        gboolean           allowed);
 
 CLUTTER_EXPORT
+void clutter_frame_clock_set_skip_lone_overruns (ClutterFrameClock *frame_clock,
+                                                 gboolean           skip);
+
+CLUTTER_EXPORT
 void clutter_frame_clock_set_deadline_evasion (ClutterFrameClock *frame_clock,
                                                int64_t            deadline_evasion_us);
 

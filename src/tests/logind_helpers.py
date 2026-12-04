@@ -30,7 +30,9 @@ def open_file_direct(major, minor):
     if not devname:
         raise dbus.exceptions.DBusException(f'Device file {major}:{minor} doesn\\\'t exist',
                                             major=major, minor=minor)
-    fd = os.open('/dev/' + devname, os.O_RDWR | os.O_CLOEXEC)
+    # as logind's TakeDevice: non-blocking (libinput reads evdev devices
+    # until EAGAIN, a blocking fd hangs it)
+    fd = os.open('/dev/' + devname, os.O_RDWR | os.O_CLOEXEC | os.O_NOCTTY | os.O_NONBLOCK)
     unix_fd = dbus.types.UnixFd(fd)
     os.close(fd)
     return (unix_fd, False)

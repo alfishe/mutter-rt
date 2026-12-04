@@ -360,7 +360,11 @@ mirror_update_main_monitor (MetaWindow                   *window,
     meta_backend_get_monitor_manager (backend);
   MetaLogicalMonitor *monitor = NULL;
 
-  if (mirror->state.monitor >= 0)
+  /* the UI's monitors follow the core's before the windows' indices do (a
+   * monitor unplugged: a window still on it until the core moves it) */
+  if (mirror->state.monitor >= 0 &&
+      mirror->state.monitor <
+      meta_monitor_manager_get_num_logical_monitors (monitor_manager))
     monitor = meta_monitor_manager_get_logical_monitor_from_number (monitor_manager,
                                                                      mirror->state.monitor);
   if (!monitor)

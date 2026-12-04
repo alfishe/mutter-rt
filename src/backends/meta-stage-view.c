@@ -502,6 +502,24 @@ ui_pipeline_allowed (float refresh_rate)
   return refresh_rate > UI_PIPELINE_MIN_HZ;
 }
 
+/*
+ * The overview builds itself in its first frame (33-45 ms at 4K, 60 Hz; the
+ * rest 4-6 ms): with clutter's estimate (the longest update of the last
+ * second) every frame after it started right after the core took the one
+ * before and waited about 10 ms for the core. A lone frame over the budget
+ * now leaves the estimate as it was (clutter-frame-clock-estimate.h).
+ * MUTTER_RT_UI_LONE_OVERRUN=0: it counts, as in stock (A/B).
+ */
+static gboolean
+ui_skip_lone_overruns (void)
+{
+  static int skip = -1;
+
+  if (skip < 0)
+    skip = g_strcmp0 (g_getenv ("MUTTER_RT_UI_LONE_OVERRUN"), "0") != 0;
+  return skip;
+}
+
 void
 meta_stage_view_defer_fake_swap (MetaStageView *view,
                                  int64_t        counter)
@@ -528,6 +546,9 @@ meta_stage_view_defer_fake_swap (MetaStageView *view,
   clutter_frame_clock_set_triple_buffering_allowed (
     clutter_stage_view_get_frame_clock (clutter_view),
     ui_pipeline_allowed (closure->frame_info.refresh_rate));
+  clutter_frame_clock_set_skip_lone_overruns (
+    clutter_stage_view_get_frame_clock (clutter_view),
+    ui_skip_lone_overruns ());
   closure->deferred_us = now_us;
   g_queue_push_tail (&priv->deferred_queue, closure);
   if (!priv->deferred_timeout_id)

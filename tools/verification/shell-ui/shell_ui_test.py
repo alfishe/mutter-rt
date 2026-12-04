@@ -50,6 +50,12 @@ The UI is on the session's bus, as in a session (session-shell.sh): the
 shell's services (org.gnome.Shell, portals) answer the applications there,
 which otherwise wait for D-Bus timeouts before mapping a window (bus check).
 
+Options: --rate HZ (the virtual monitors' refresh); --kms (the core on the
+machine's KMS outputs, in the kms-vm VM: tools/verification/kms-vm/vm.sh),
+which adds mode changes and hot plug checks; --vrr (with --kms: VRR through
+vrr-shim.so); --monitor-index (only the check of a mirror on a monitor the
+UI does not have).
+
 Everything runs privately (own runtime dir and D-Bus buses) in a process group of its own: at the end every process started
 is stopped by PID, then the group, also on errors and on SIGTERM/SIGINT.
 Results in BUILD/shell-ui-test/. Exit status 1 if any check fails.
@@ -67,8 +73,23 @@ import time
 M = os.path.abspath(sys.argv[1])
 ARGS = sys.argv[2:]
 RATE = int(ARGS[ARGS.index('--rate') + 1]) if '--rate' in ARGS else 60
+# --kms: the core on the KMS outputs of the machine (tools/verification/kms-vm:
+# vkms in a VM, logind mocked on the system bus) instead of two virtual
+# monitors; the outputs' refresh rate is theirs (--rate is ignored)
+KMS = '--kms' in ARGS or '--vrr' in ARGS
+# --vrr (with --kms): every output VRR capable through vrr-shim.so (built
+# in BUILD, tools/verification/kms-vm/vrr-shim.c: vkms has no VRR), the
+# experimental feature on, and the VRR checks
+VRR = '--vrr' in ARGS
+# --monitor-index: only the check that a mirror on a monitor the UI does not
+# have (yet) is no error: the UI with one monitor of its own, the core with
+# two, a window moved to the second. On a KMS unplug the UI's monitors change
+# before the windows' indices; that order is a race there, here it is fixed.
+MONITOR_INDEX = '--monitor-index' in ARGS
 B = os.path.dirname(os.path.dirname(M))
-R = os.path.join(B, 'shell-ui-test')
+# SHELL_UI_DIR: the results elsewhere (kms-vm: the guest's tmpfs, the
+# build dir there is on 9p)
+R = os.environ.get('SHELL_UI_DIR') or os.path.join(B, 'shell-ui-test')
 shutil.rmtree(R, ignore_errors=True)
 os.makedirs(R)
 RUN = os.path.join(R, 'run')
@@ -147,8 +168,11 @@ def schemas():
         os.makedirs(d, exist_ok=True)
         for src in ('/usr/share/glib-2.0/schemas', os.path.join(B, 'data')):
             for f in os.listdir(src):
-                if f.endswith('.gschema.xml') or f.endswith('.gschema.override'):
+                if f.endswith(('.gschema.xml', '.gschema.override', '.enums.xml')):
                     shutil.copy(os.path.join(src, f), d)
+        if VRR:
+            with open(os.path.join(d, 'zz-kms-vrr.gschema.override'), 'w') as f:
+                f.write("[org.gnome.mutter]\nexperimental-features=['variable-refresh-rate']\n")
         subprocess.check_call(['glib-compile-schemas', d])
     return d
 
@@ -219,6 +243,8 @@ STATE_JS = r'''
       (w.constructor.$gtype.name == 'MetaWindowMirror' ? '' : '+') + w.title),
     actors: global.get_window_actors().length,
     area: [area.x, area.y, area.width, area.height],
+    mon0: (m => [m.x, m.y, m.width, m.height])(Main.layoutManager.monitors[0]),
+    mons: Main.layoutManager.monitors.map(m => [m.x, m.y, m.width, m.height]),
     empty: Array.from({length: wm.n_workspaces}, (_, i) =>
       wm.get_workspace_by_index(i).list_windows().filter(w => !w.is_on_all_workspaces()).length == 0),
     W: wins.map(w => {
@@ -371,7 +397,7 @@ def app(title, seconds=900, log_name=None):
 
 def ui_pids():
     return [int(p) for p in re.findall(r'UI process started \(pid (\d+)\)',
-                                       open(os.path.join(R, 'core.log')).read())]
+                                       open(os.path.join(R, 'core.log'), errors='replace').read())]
 
 
 def wait_shell(timeout=60):
@@ -393,14 +419,16 @@ def shown(monitor=0):
     MONITOR (MUTTER_DEBUG=render): (shown, committed), µs, CLOCK_MONOTONIC."""
     return [(int(t), int(c)) for t, c in re.findall(
         r'mutter-rt: layer %d above shown at (\d+), committed at (\d+)' % monitor,
-        open(os.path.join(R, 'core.log')).read())]
+        open(os.path.join(R, 'core.log'), errors='replace').read())]
 
 
 def painted_too(t0, monitor=0):
     """shown() after T0 with the core's paint: (shown, committed, painted)."""
     return [(int(t), int(c), int(p)) for t, c, p in re.findall(
-        r'mutter-rt: layer %d above shown at (\d+), committed at (\d+), painted at (\d+)' % monitor,
-        open(os.path.join(R, 'core.log')).read()) if int(t) > t0]
+        # the buffer type ends a whole line: a line another process's output
+        # cut into is left out
+        r'mutter-rt: layer %d above shown at (\d+), committed at (\d+), painted at (\d+), (?:dmabuf|shm)' % monitor,
+        open(os.path.join(R, 'core.log'), errors='replace').read()) if int(t) > t0]
 
 
 def animation(f):
@@ -429,14 +457,16 @@ def pct(v, p):
 
 
 def have_gpu():
-    return 'Created gbm renderer' in open(os.path.join(R, 'core.log')).read()
+    # vkms renders in software (kms_swrast) behind a gbm renderer
+    log_ = open(os.path.join(R, 'core.log'), errors='replace').read()
+    return 'Created gbm renderer' in log_ and not re.search(r"Added device '[^']*' \(vkms\)", log_)
 
 
 def layers_dmabuf():
     """With a GPU the UI's layers are dmabufs (a GPU copy, no readback),
     without one wl_shm: the type of every buffer of the layers the core
     showed (MUTTER_DEBUG=render)."""
-    log_ = open(os.path.join(R, 'core.log')).read()
+    log_ = open(os.path.join(R, 'core.log'), errors='replace').read()
     types = re.findall(r'mutter-rt: layer \d+ (above|below) shown at \d+, committed at \d+, '
                        r'painted at \d+, (\w+)', log_)
     want = 'dmabuf' if have_gpu() else 'shm'
@@ -465,7 +495,7 @@ TOL_SW = dict(frames=4, rate=0.25, inside=8, latency=6, timeouts=2)
 
 def frame_timeouts():
     """The UI's frames presented by the timeout so far (MUTTER_DEBUG=render)."""
-    return open(os.path.join(R, 'core.log')).read().count('without the core taking it')
+    return open(os.path.join(R, 'core.log'), errors='replace').read().count('without the core taking it')
 
 
 def switch_done(timeout=5):
@@ -487,7 +517,7 @@ def overview_cadence():
     tol = TOL_GPU if have_gpu() else TOL_SW
     log('  cadence tolerances: %s (%s)' % (tol, 'GPU' if have_gpu() else 'no GPU'))
     gaps = edge = 0
-    total, show, render = [], [], []
+    total, show, render, wait, core = [], [], [], [], []
     timeouts0 = frame_timeouts()
     ev(DISPATCH_JS)
     for i in range(CADENCE_RUNS):
@@ -527,6 +557,12 @@ def overview_cadence():
                     total.append(st - u[-1])
                     render.append(c - u[-1])
                 show.append(st - c)
+            # commit to shown split: waiting for the core's paint, and the
+            # core's paint to the screen (its own frame)
+            for st, c, pt in painted_too(t0):
+                if pt and a and a[0][0] < st <= a[-1][0]:
+                    wait.append(pt - c)
+                    core.append(st - pt)
     ev('global.stage.disconnect(global._rtDispatchId); true')
     # every UI frame taken by the core: one it never takes is presented
     # after DEFERRED_TIMEOUT_MS (a frame of 100 ms)
@@ -541,11 +577,299 @@ def overview_cadence():
     log('  latency (ms, p50/p90/max): frame start to shown %.1f/%.1f/%.1f, frame start to '
         'commit %.1f/%.1f/%.1f, commit to shown %.1f/%.1f/%.1f' %
         tuple(pct(v, p) for v in (total, render, show) for p in (0.5, 0.9, 1.0)))
+    log('  commit to shown (ms, p50/p90/max): commit to the core\'s paint %.1f/%.1f/%.1f, '
+        'paint to shown %.1f/%.1f/%.1f' % tuple(pct(v, p) for v in (wait, core) for p in (0.5, 0.9, 1.0)))
     # a frame shown at the core's first vblank after it was done: within
     # two refreshes of its start (with a GPU), but for frames that took longer
     check(total and pct(total, 0.5) * 1000 <= tol['latency'] * refresh,
           'latency: half the frames shown within %d refreshes of their start (%.1f ms)' %
           (tol['latency'], pct(total, 0.5)))
+
+
+# ---- KMS outputs (--kms): vkms hot plug, the core's DisplayConfig ----
+
+def vkms(*a):
+    """tools/verification/kms-vm/vkms.sh on the guest's device (KMS_VKMS)."""
+    r = subprocess.run(['sh', os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                           '..', 'kms-vm', 'vkms.sh')] +
+                       [a[0], os.environ.get('KMS_VKMS', 'rt')] + [str(x) for x in a[1:]],
+                       capture_output=True, text=True, timeout=30)
+    return r.returncode == 0
+
+
+def display_config(method, args=None):
+    """org.gnome.Mutter.DisplayConfig of the core (its names come first on
+    the session bus; the UI's queue behind them)."""
+    from gi.repository import Gio, GLib
+    conn = Gio.DBusConnection.new_for_address_sync(
+        UI_BUS, Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT |
+        Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION, None, None)
+    try:
+        r = conn.call_sync('org.gnome.Mutter.DisplayConfig', '/org/gnome/Mutter/DisplayConfig',
+                           'org.gnome.Mutter.DisplayConfig', method,
+                           GLib.Variant('(uua(iiduba(ssa{sv}))a{sv})', args) if args else None,
+                           None, Gio.DBusCallFlags.NONE, 10000, None)
+        return r.unpack()
+    finally:
+        conn.close_sync(None)
+
+
+VARIABLE_MODES = set()
+
+
+def outputs_state():
+    """(serial, {connector: (current mode, [modes])}, [(x, y, [connectors])]);
+    a mode is (id, width, height, refresh)."""
+    serial, monitors, logical, _ = display_config('GetCurrentState')
+    mons = {}
+    for spec, modes, _ in monitors:
+        ms = [(m[0], m[1], m[2], m[3]) for m in modes]
+        cur = [(m[0], m[1], m[2], m[3]) for m in modes if m[6].get('is-current')]
+        VARIABLE_MODES.update(m[0] for m in modes if m[6].get('refresh-rate-mode') == 'variable')
+        mons[spec[0]] = (cur[0] if cur else None, ms)
+    lms = sorted((lm[0], lm[1], [c[0] for c in lm[5]]) for lm in logical)
+    return serial, mons, lms
+
+
+def apply_outputs(serial, layout):
+    """LAYOUT: [(x, connector, mode id)] in a row, the first one primary;
+    temporary (method 1), no confirmation dialog in a test."""
+    display_config('ApplyMonitorsConfig',
+                   (serial, 1, [(x, 0, 1.0, 0, i == 0, [(c, mode, {})])
+                                for i, (x, c, mode) in enumerate(layout)], {}))
+
+
+def core_monitors(c):
+    """The core's monitors from rt-mirror-dump: [[x, y, w, h], ...], refreshes."""
+    geo = [[int(v) for v in m.split()[:4]] for m in c['M']]
+    return geo, [float(m.split()[5]) for m in c['M']]
+
+
+def cadence_log(path):
+    """rt-cadence's presentations: [(presented_ns, refresh_ns, msc)]."""
+    out = []
+    for line in open(path, errors='replace'):
+        p = line.split()
+        if p and p[0] == 'P':
+            out.append((int(p[2]), int(p[3]), int(p[4])))
+    return sorted(out)
+
+
+def outputs_checks():
+    """The core on KMS outputs follows their mode changes and hot plugs, and
+    the UI process its monitors (mirrored, a layer pair each), while an
+    application on the first output keeps being shown at its refresh."""
+    n0 = len(core_state()['M'])
+    mons_ok = lambda c, u: core_monitors(c)[0] == u['mons']
+    converge('outputs: the shell has the core\'s monitors', 10, mons_ok)
+    o_log = os.path.join(R, 'outputs-cadence.log')
+    o = app('O', 45, 'outputs-cadence.log')
+    converge('outputs: application window O', 10, lambda c, u: ui_win(u, 'O'))
+    call('O', 'w.move_to_monitor(0)')
+    converge('outputs: O on the first output', extra=lambda c, u: ui_win(u, 'O')['mon'] == 0)
+    time.sleep(2)
+    events = []
+
+    # a mode of another refresh rate on the first output (the one farthest
+    # from the current: vkms has no EDID, its modes are DMT ones of up to
+    # 60 Hz, 800x600@56 among them), another size on the second
+    serial, mons, lms = outputs_state()
+    first, second = lms[0][2][0], lms[1][2][0]
+    cur0, modes0 = mons[first]
+    cur1, modes1 = mons[second]
+    other_rate = [m for m in modes0 if abs(m[3] - cur0[3]) > 1 and m[0] not in VARIABLE_MODES]
+    smaller = [m for m in modes1 if m[1] < cur1[1] and m[2] < cur1[2] and m[0] not in VARIABLE_MODES]
+    if check(other_rate and smaller, 'outputs: modes to switch to (%s: %d of another rate than '
+             '%.2f; %s: %d smaller)' % (first, len(other_rate), cur0[3], second, len(smaller))):
+        new0 = max(other_rate, key=lambda m: abs(m[3] - cur0[3]))
+        new1 = max(smaller, key=lambda m: (m[1] * m[2], m[3]))
+        events.append(('mode', time.monotonic_ns(), new0[3]))
+        apply_outputs(serial, [(0, first, new0[0]), (new0[1], second, new1[0])])
+        r = converge('mode change: the shell follows the core (%dx%d@%.2f, %dx%d@%.2f)' %
+                     (new0[1], new0[2], new0[3], new1[1], new1[2], new1[3]), 15,
+                     lambda c, u: mons_ok(c, u) and u['mons'][0][2:] == [new0[1], new0[2]] and
+                     u['mons'][1][2:] == [new1[1], new1[2]])
+        if r:
+            log('  core monitors after the mode change: %s' % r[0]['M'])
+        time.sleep(3)
+        serial, _, _ = outputs_state()
+        events.append(('mode back', time.monotonic_ns(), cur0[3]))
+        apply_outputs(serial, [(0, first, cur0[0]), (cur0[1], second, cur1[0])])
+        converge('mode change back', 15,
+                 lambda c, u: mons_ok(c, u) and u['mons'][0][2:] == [cur0[1], cur0[2]] and
+                 u['mons'][1][2:] == [cur1[1], cur1[2]])
+        time.sleep(2)
+
+    # hot plug: the second output unplugged and back, a third one plugged in
+    pid = ui_pids()[-1]
+    for what, a, n in (('unplug', (1, 'off'), n0 - 1), ('plug', (1, 'on'), n0),
+                       ('plug a new output', (n0, 'on'), n0 + 1),
+                       ('unplug it', (n0, 'off'), n0)):
+        events.append((what, time.monotonic_ns(), 0))
+        if not check(vkms('plug', *a), 'hot plug: %s (connector %d %s)' % (what, a[0], a[1])):
+            continue
+        converge('hot plug: %s, the shell has the core\'s %d monitors' % (what, n), 15,
+                 lambda c, u: len(c['M']) == n and mons_ok(c, u))
+        time.sleep(2)
+    check(ui_pids()[-1] == pid, 'hot plug: the same UI process throughout')
+    converge('hot plug: O still on the first output', extra=lambda c, u: ui_win(u, 'O')['mon'] == 0)
+
+    o.wait(60)
+    P = cadence_log(o_log)
+    if not check(len(P) > 100, 'outputs: O presented %d frames' % len(P)):
+        return
+    # every event: O shown again soon after it; the longest gap around it
+    for what, t, rate in events:
+        after = [p for p in P if p[0] > t]
+        before = [p for p in P if p[0] <= t]
+        gap = (after[0][0] - before[-1][0]) / 1e6 if after and before else -1
+        nxt = [p for p in after if p[0] > t + 1.5e9]
+        check(after and gap < 1000, 'outputs: O shown again after "%s" (gap %.1f ms)' % (what, gap))
+        if rate and nxt:
+            # the refresh after the switch: the presentation feedback's
+            got = 1e9 / nxt[0][1]
+            check(abs(got - rate) < 0.5, 'outputs: O at %.2f Hz after "%s" (%.2f Hz)' % (rate, what, got))
+    # the steady parts: from 1.5 s after an event until the next event. Every
+    # pair of frames inside one part counts (a stall too); pairs across an
+    # event do not. The VM renders in software on a few vCPUs, scheduled by
+    # a host that runs other work: missed refreshes are noise there (12 to
+    # 40 of ~2100 seen) and only reported; a stall fails. Frame timing proper
+    # is gated by the host checks, not here.
+    edges = sorted(t for _, t, _ in events)
+    bounds = [P[0][0]] + edges + [P[-1][0] + 1]
+    missed = frames = 0
+    longest = 0.0
+    for lo, hi in zip(bounds, bounds[1:]):
+        part = [p for p in P if lo + (1.5e9 if lo in edges else 0) <= p[0] < hi]
+        frames += len(part)
+        for a, b in zip(part, part[1:]):
+            missed += max(0, b[2] - a[2] - 1)
+            longest = max(longest, (b[0] - a[0]) / 1e6)
+    print('  outputs: O missed %d refreshes in %d steady frames' % (missed, frames))
+    check(0 < longest < 100,
+          'outputs: O never stalled in the steady parts (longest interval %.1f ms)'
+          % longest)
+
+
+def vrr_events(t0):
+    """vrr-shim's VRR_ENABLED changes since T0 (ns): [(ns, crtc, value)]."""
+    out = []
+    for m in re.finditer(r'vrr-shim: crtc (\d+) VRR_ENABLED (\d) at (\d+)',
+                         open(os.path.join(R, 'core.log'), errors='replace').read()):
+        if int(m.group(3)) > t0:
+            out.append((int(m.group(3)), int(m.group(1)), int(m.group(2))))
+    return out
+
+
+def vrr_checks():
+    """VRR (--vrr): the first output in its variable refresh rate mode, a
+    fullscreen application there turns VRR on (mutter's frame sync: the
+    view's frame clock in variable mode), the UI's frames still paced by the
+    core (the overview opening and closing over it), and VRR off again
+    when the application leaves fullscreen."""
+    serial, mons, lms = outputs_state()
+    first = lms[0][2][0]
+    cur0, modes0 = mons[first]
+    var = [m for m in modes0 if m[0] in VARIABLE_MODES and m[1:3] == cur0[1:3]]
+    if not check(var, 'vrr: %s has a variable refresh rate mode at %dx%d (%d of %d modes)' %
+                 (first, cur0[1], cur0[2], len(var), len(modes0))):
+        return
+    layout = [(0, first, var[0][0])]
+    x = cur0[1]
+    for lm in lms[1:]:
+        c = lm[2][0]
+        layout.append((x, c, mons[c][0][0]))
+        x += mons[c][0][1]
+    apply_outputs(serial, layout)
+    converge('vrr: the variable mode applied, the shell follows', 15,
+             lambda c, u: core_monitors(c)[0] == u['mons'])
+    v_log = os.path.join(R, 'vrr-cadence.log')
+    t0 = time.monotonic_ns()
+    v = app('V', 25, 'vrr-cadence.log')
+    converge('vrr: application window V', 10, lambda c, u: ui_win(u, 'V'))
+    call('V', 'w.move_to_monitor(0)')
+    converge('vrr: V on the first output', extra=lambda c, u: ui_win(u, 'V')['mon'] == 0)
+    call('V', 'w.make_fullscreen()')
+    converge('vrr: V fullscreen', extra=lambda c, u: ui_win(u, 'V')['fs'])
+    end = time.monotonic() + 5
+    while time.monotonic() < end and not any(e[2] == 1 for e in vrr_events(t0)):
+        time.sleep(0.1)
+    on = [e for e in vrr_events(t0) if e[2] == 1]
+    check(on, 'vrr: VRR on for the fullscreen application: %s' % on[:2])
+    time.sleep(3)
+    timeouts0 = frame_timeouts()
+    t_ov = time.monotonic_ns()
+    ev('Main.overview.show()')
+    converge('vrr: the overview opens over the fullscreen application', 10,
+             lambda c, u: u['overview'])
+    time.sleep(1.5)
+    ev('Main.overview.hide()')
+    converge('vrr: and closes', 10, lambda c, u: not u['overview'])
+    t_ov_end = time.monotonic_ns()
+    check(frame_timeouts() - timeouts0 == 0,
+          'vrr: every UI frame paced by the core (%d by the timeout)' % (frame_timeouts() - timeouts0))
+    time.sleep(3)
+    t_off = time.monotonic_ns()
+    call('V', 'w.unmake_fullscreen()')
+    converge('vrr: V leaves fullscreen', extra=lambda c, u: not ui_win(u, 'V')['fs'])
+    end = time.monotonic() + 5
+    while time.monotonic() < end and not any(e[2] == 0 for e in vrr_events(t_off)):
+        time.sleep(0.1)
+    check(any(e[2] == 0 for e in vrr_events(t_off)),
+          'vrr: VRR off when no surface is fullscreen: %s' % vrr_events(t_off)[:2])
+    v.wait(40)
+    P = cadence_log(v_log)
+    if not check(len(P) > 100, 'vrr: V presented %d frames' % len(P)):
+        return
+    # with VRR on and no overview: a frame of V every refresh of the
+    # device (vkms keeps its fixed rate) but for one in a hundred
+    on_t = on[0][0] if on else t0
+    span = [p for p in P if on_t + 0.5e9 < p[0] < t_ov or t_ov_end + 1.5e9 < p[0] < t_off]
+    missed = sum(max(0, b[2] - a[2] - 1) for a, b in zip(span, span[1:]) if b[0] - a[0] < 1e9)
+    gaps = [round((b[0] - a[0]) / 1e6, 1) for a, b in zip(P, P[1:])]
+    log('  vrr: longest intervals of V (ms): %s' % sorted(gaps)[-5:])
+    check(missed <= len(span) // 100 + 1,
+          'vrr: V missed %d refreshes in %d frames with VRR on' % (missed, len(span)))
+    check(max(gaps) < 500, 'vrr: V never stalled (longest interval %.1f ms)' % max(gaps))
+    # the outputs as they were
+    serial, _, _ = outputs_state()
+    apply_outputs(serial, [(0, first, cur0[0])] + layout[1:])
+    converge('vrr: the fixed mode back', 15, lambda c, u: core_monitors(c)[0] == u['mons'])
+
+
+def monitor_index_check():
+    x = app('X')
+    end = time.monotonic() + 20
+    while time.monotonic() < end and not (ev(win('X') + ' != null') is True):
+        time.sleep(0.2)
+    check(ev(win('X') + ' != null') is True, 'monitor index: window X mirrored in the shell')
+    n_ui = ev('Main.layoutManager.monitors.length')
+    other = os.path.join(R, 'index.cmd')
+    os.mkfifo(other)
+    spawn([os.path.join(B, 'rt-mirror-dump'), other, os.path.join(R, 'index.out')],
+          'index.log', env=ENV)
+    time.sleep(0.5)
+    with open(other, 'w') as f:
+        f.write('win X monitor 1\n')
+        f.flush()
+        end = time.monotonic() + 10
+        c = None
+        while time.monotonic() < end:
+            c = core_state()
+            w = c and [cw for cw in c['W'].values() if cw['title'] == 'X']
+            if w and w[0]['mon'] == '1':
+                break
+            time.sleep(0.2)
+        check(c and len(c['M']) == 2 and n_ui == 1,
+              'monitor index: the core has 2 monitors, the shell %s' % n_ui)
+        check(w and w[0]['mon'] == '1', 'monitor index: X on the core\'s monitor 1')
+        time.sleep(1)
+        f.write('quit\n')
+    check(ev('global.display.list_all_windows().some(w => w.title == "X" && w.get_monitor() == 0)')
+          is True, 'monitor index: the shell keeps X on its only monitor')
+    m = re.findall(r'CRITICAL[^\n]*', open(os.path.join(R, 'core.log'), errors='replace').read())
+    check(not m, 'monitor index: no criticals: %s' % m[:2])
+    x.terminate()
 
 
 # ---- setup ----
@@ -556,7 +880,9 @@ ENV = dict(os.environ, XDG_RUNTIME_DIR=RUN, WAYLAND_DISPLAY=DISPLAY,
 ENV.pop('DISPLAY', None)
 ENV['DBUS_SESSION_BUS_ADDRESS'] = bus(ENV)
 UI_BUS = ENV['DBUS_SESSION_BUS_ADDRESS']
-# an empty system bus (no logind: gnome-shell uses its dummy login manager)
+# an empty system bus (no logind: gnome-shell uses its dummy login manager);
+# with --kms the core keeps the caller's, which has the (mocked) logind
+SYSTEM_BUS = os.environ.get('DBUS_SYSTEM_BUS_ADDRESS')
 ENV['DBUS_SYSTEM_BUS_ADDRESS'] = bus(ENV)
 
 # the UI: the system gnome-shell on this build's libmutter (the private
@@ -568,10 +894,12 @@ if not os.path.realpath('/usr/lib/x86_64-linux-gnu/mutter-14/Meta-14.typelib').s
 # is wrong behind the links
 libdirs = [os.path.join(B, d) for d in ('src', 'clutter/clutter', 'cogl/cogl',
                                         'cogl/cogl-pango', 'mtk/mtk')]
-mon = '1920x1080@%d' % RATE
+# MONITOR_SIZE: the virtual monitors' size (e.g. 3840x2160 for the 4K UI latency)
+mon = '%s@%d' % (os.environ.get('MONITOR_SIZE', '1920x1080'), RATE)
 # UI_WRAP: e.g. "gdb -batch -ex run -ex bt --args" (core.log has the trace)
-ui_cmd = os.environ.get('UI_WRAP', '').split() + ['env', '-u', 'WAYLAND_DISPLAY',
+ui_cmd = os.environ.get('UI_WRAP', '').split() + ['env', '-u', 'WAYLAND_DISPLAY', '-u', 'LD_PRELOAD',
           'DBUS_SESSION_BUS_ADDRESS=' + UI_BUS,
+          'DBUS_SYSTEM_BUS_ADDRESS=' + ENV['DBUS_SYSTEM_BUS_ADDRESS'],
           'LD_LIBRARY_PATH=' + ':'.join(libdirs),
           '/usr/bin/gnome-shell', '--headless', '--wayland', '--no-x11', '--unsafe-mode',
           '--wayland-display=rt-ui',
@@ -579,22 +907,39 @@ ui_cmd = os.environ.get('UI_WRAP', '').split() + ['env', '-u', 'WAYLAND_DISPLAY'
           # (the container's): the cadence check
           '--force-animations']
 # UI_OWN_MONITORS=1: the UI's own virtual monitors (not the core's mirrored)
-if os.environ.get('UI_OWN_MONITORS') == '1':
-    ui_cmd[ui_cmd.index('env') + 1:ui_cmd.index('env') + 1] = ['MUTTER_RT_UI_MONITORS=0']
-    ui_cmd += ['--virtual-monitor', mon, '--virtual-monitor', mon]
+# (env's assignments after its options: "env A=1 -u X" runs a command "-u")
+own_monitors = 1 if MONITOR_INDEX else 2 if os.environ.get('UI_OWN_MONITORS') == '1' else 0
+if own_monitors:
+    at = ui_cmd.index('DBUS_SESSION_BUS_ADDRESS=' + UI_BUS)
+    ui_cmd[at:at] = ['MUTTER_RT_UI_MONITORS=0']
+    ui_cmd += ['--virtual-monitor', mon] * own_monitors
 
 core_env = dict(ENV, MUTTER_RT_UI_ANY_CLIENT='1', MUTTER_RT_UI_TIMEOUT_MS='10000',
                 MUTTER_RT_UI_COMMAND=' '.join(ui_cmd), MUTTER_DEBUG='render')
 core_env.pop('WAYLAND_DISPLAY')
+if KMS:
+    if not SYSTEM_BUS:
+        log('--kms: no DBUS_SYSTEM_BUS_ADDRESS with logind (run under meta-dbus-runner.py --kvm)')
+        sys.exit(2)
+    core_env['DBUS_SYSTEM_BUS_ADDRESS'] = SYSTEM_BUS
+    core_args = []
+    if VRR:
+        core_env['LD_PRELOAD'] = os.path.join(B, 'vrr-shim.so')
+else:
+    core_args = ['--headless', '--virtual-monitor', mon, '--virtual-monitor', mon]
 try:
     core = spawn(os.environ.get('CORE_WRAP', '').split() +
                  [M, '--mutter-plugin=' + os.path.join(B, 'src/compositor/plugins/librt.so'),
-                  '--headless', '--wayland', '--no-x11', '--wayland-display=' + DISPLAY,
-                  '--virtual-monitor', mon, '--virtual-monitor', mon], 'core.log', env=core_env)
+                  '--wayland', '--no-x11', '--wayland-display=' + DISPLAY] + core_args,
+                 'core.log', env=core_env)
 
     if not check(wait_shell(90), 'the core started gnome-shell in the UI role'):
         raise SystemExit
     UI_STARTS[0] = len(ui_pids())
+    if MONITOR_INDEX:
+        monitor_index_check()
+        log('%d failed' % len(FAILED) if FAILED else 'all passed')
+        sys.exit(1 if FAILED else 0)
     r = subprocess.run(['gdbus', 'call', '--session', '-d', 'org.freedesktop.DBus', '-o',
                         '/org/freedesktop/DBus', '-m', 'org.freedesktop.DBus.GetConnectionUnixProcessID',
                         'org.gnome.Shell'], env=ENV, capture_output=True, text=True, timeout=10)
@@ -670,7 +1015,7 @@ try:
         converge('the UI\'s window maximized at the bottom', 10,
                  lambda c, u: u['stack'][0] == '+local')
     r = req('C', 'w.make_fullscreen()', 'fullscreen',
-            lambda c, u: ui_win(u, 'C')['fs'] and ui_win(u, 'C')['frame'] == [0, 0, 1920, 1080])
+            lambda c, u: ui_win(u, 'C')['fs'] and ui_win(u, 'C')['frame'] == u['mon0'])
     if r:
         r = converge('fullscreen: the monitor is in fullscreen, the panel hidden', 10,
                      lambda c, u: u['infs'][0] and not u['panel'])
@@ -808,6 +1153,12 @@ try:
         converge('and back', extra=lambda c, u: not ui_win(u, 'B')['min'])
         f.write('quit\n')
 
+    # ---- KMS outputs: mode changes and hot plug ----
+    if KMS:
+        outputs_checks()
+    if VRR:
+        vrr_checks()
+
     # ---- kill through the shell ----
     pid_c = apps['C'].pid
     call('C', 'w.kill()')
@@ -829,12 +1180,12 @@ try:
                  lambda c, u: u['actors'] == len(u['W']) and len(u['W']) == 3)
 
     m = re.findall(r'mutter-rt UI: lost the core|CRITICAL|Segmentation|assert',
-                   open(os.path.join(R, 'core.log')).read())
+                   open(os.path.join(R, 'core.log'), errors='replace').read())
     check(not m, 'no criticals or crashes in the logs: %s' % m[:5])
 finally:
     shown = os.path.join(R, 'core.log')
     if os.path.exists(shown):
-        for line in open(shown).read().splitlines():
+        for line in open(shown, errors='replace').read().splitlines():
             if 'CRITICAL' in line or 'WARNING' in line and 'mutter-rt' in line:
                 log('log: ' + line[:300])
 

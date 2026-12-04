@@ -7,10 +7,15 @@
 #              mutant or temporary marker left in their libmutter
 #   conform    clutter's conformance tests (container)
 #   mirror     tools/verification/mirror (container)
+#   monitor index  shell-ui --monitor-index: a mirror on a monitor the UI
+#              does not have (a KMS unplug's order, made certain)
 #   shell-ui   tools/verification/shell-ui with the GPU (SHELL_UI_RUNS
 #              times, 3), without it (software rendering, wider
 #              tolerances), on the release build, and at 144 Hz (the UI's
 #              frames pipelined; the latency there is shown, not counted)
+#   kms vm     tools/verification/shell-ui on KMS outputs in a VM
+#              (tools/verification/kms-vm), with mode changes, hot plug
+#              and VRR (KMS_VM_KERNEL: a readable kernel image)
 #   check.sh   tools/verification/rt-test/check.sh on the host at 240 Hz
 #   shm copy   tools/verification/rt-test/shm_copy_test.py (host)
 #   rttime     tools/verification/rt-test/rttime_test.sh (host)
@@ -22,7 +27,7 @@
 # contain (default: XXX_TMP).
 #
 # usage: tools/verification/run_all.sh
-# env:   OUT (scratch/verification), SHELL_UI_RUNS (3), MARKERS
+# env:   OUT (scratch/verification), SHELL_UI_RUNS (3), MARKERS, KMS_VM_KERNEL
 set -u
 cd "$(dirname "$0")/../.."
 G=${OUT:-scratch/verification}
@@ -52,6 +57,10 @@ step mirror
 timeout 1200 $RT python3 tools/verification/mirror/mirror_test.py build-ct/src/mutter > "$G/mirror.log" 2>&1
 sum "$G/mirror.log"
 
+step "shell-ui monitor index"
+timeout 600 $RT --ui-libs python3 $SUI build-ct/src/mutter --monitor-index > "$G/shell-ui-monidx.log" 2>&1
+sum "$G/shell-ui-monidx.log"
+
 i=1
 while [ $i -le "${SHELL_UI_RUNS:-3}" ]; do
   step "shell-ui gpu $i"
@@ -78,6 +87,20 @@ grep -aE "^FAIL" "$G/shell-ui-144.log" | grep -a "latency" | sed 's/^FAIL/info/'
 grep -aE "^FAIL" "$G/shell-ui-144.log" | grep -av "latency"
 grep -aqE "^(PASS|FAIL).*by the timeout" "$G/shell-ui-144.log" ||
   echo "FAIL shell-ui 144: no timeout check in the log"
+
+# KMS outputs in a VM (vkms): the shell-ui checks with the core on KMS,
+# mode changes, hot plug and VRR (kms-vm/vm.sh). Needs a kernel image the
+# user can read: KMS_VM_KERNEL (/boot is root-only on Ubuntu)
+step "shell-ui kms vm"
+if [ -r "${KMS_VM_KERNEL:-/boot/vmlinuz-$(uname -r)}" ]; then
+  sh tools/verification/kms-vm/build.sh build-o2 > "$G/kms-vm-build.log" 2>&1 ||
+    echo "FAIL kms-vm build (kms-vm-build.log)"
+  KMS_VM_TIMEOUT=1000 timeout 1100 sh tools/verification/kms-vm/vm.sh build-o2 \
+    python3 $SUI build-o2/src/mutter --vrr > "$G/shell-ui-kms.log" 2>&1
+  sum "$G/shell-ui-kms.log"
+else
+  echo "SKIP shell-ui kms vm: no readable kernel image (KMS_VM_KERNEL)"
+fi
 
 step "check.sh 240 (host)"
 timeout 900 sh tools/verification/rt-test/check.sh build-o2/src/mutter 240 > "$G/check.log" 2>&1

@@ -25,8 +25,9 @@ applications' frames on screen on time, whatever the shell is doing.
 
 Status: v0.1.0, experimental. It is used for the headless desktop
 sessions of the [unreal-rdp](https://github.com/alfishe/unreal-rdp)
-server, on Ubuntu 24.04 LTS, with virtual monitors. Physical monitors
-(KMS) and X11 sessions are not covered yet.
+server, on Ubuntu 24.04 LTS, with virtual monitors. KMS outputs work and
+are tested on virtual KMS hardware in a VM; physical monitors still need
+their checks, and X11 sessions are not covered yet.
 
 Base: Ubuntu's mutter 46.2 for 24.04 LTS (`46.2-1ubuntu0.24.04.18`, with
 its `debian/` and patches). The library keeps its name and ABI
@@ -159,8 +160,9 @@ ninja -C build-o2
 
 ## Limits
 
-- Virtual (headless) monitors only so far. Native KMS outputs, several
-  monitors, mode changes and VRR come next.
+- Native KMS outputs (several monitors, hot plug, mode changes, VRR) are
+  tested on virtual KMS hardware in a VM so far; checks on physical
+  high-refresh and VRR monitors are still to come.
 - Ubuntu 24.04 (mutter 46) only. A port to 26.04 LTS (GNOME 50) is
   planned.
 - Some overview and zoom animations are not yet smooth. Decorations are
