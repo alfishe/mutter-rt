@@ -30,8 +30,10 @@ with the core's (rt-mirror-dump -1, a new client's whole state):
              interval (the first frame builds the overview) and the last
              (the shell's heavy last frame tears it down), as in stock;
              the UI's frames paced by the core's
-             (meta-wayland-rt-ui-client.c); the latency from a frame's
-             start to its presentation. Tolerances TOL_GPU with a GPU
+             (meta-wayland-rt-ui-client.c); the opening's first step of
+             progress no longer than about its second (the build frame
+             does not jump the animation: clutter-timeline-step.h); the
+             latency from a frame's start to its presentation. Tolerances TOL_GPU with a GPU
              (run.sh --gpu), wider TOL_SW without (software rendering: a
              frame takes longer than a refresh)
   layers     with a GPU, every buffer of the UI's layers the core shows is a
@@ -61,6 +63,7 @@ is stopped by PID, then the group, also on errors and on SIGTERM/SIGINT.
 Results in BUILD/shell-ui-test/. Exit status 1 if any check fails.
 """
 import atexit
+import bisect
 import json
 import os
 import re
@@ -439,13 +442,38 @@ def animation(f):
     return f
 
 
-# the shell's frame starts (the view of monitor 0): the animation's time
+# the shell's frame starts (the view of monitor 0): the animation's time;
+# and where each frame's time went: [start, updated (timelines, relayout),
+# painted, the overview's state] per frame (prepare-frame, after-paint; the
+# state: the controls' adjustment the opening animates, 0 to 1)
 DISPATCH_JS = r'''
 (() => {
   const GLib = imports.gi.GLib;
   global._rtDispatch = [];
-  global._rtDispatchId = global.stage.connect('before-update', (s, v) =>
-    v.layout.x == 0 && global._rtDispatch.push(GLib.get_monotonic_time()));
+  global._rtPhases = [];
+  let cur = null;
+  global._rtDispatchIds = [
+    global.stage.connect('before-update', (s, v) => {
+      if (v.layout.x != 0)
+        return;
+      const t = GLib.get_monotonic_time();
+      global._rtDispatch.push(t);
+      cur = [t, 0, 0, -1];
+      global._rtPhases.push(cur);
+    }),
+    global.stage.connect('prepare-frame', (s, v) => {
+      if (v.layout.x != 0 || !cur)
+        return;
+      cur[1] = GLib.get_monotonic_time();
+      const a = Main.overview._overview?.controls?._stateAdjustment;
+      if (a)
+        cur[3] = a.value;
+    }),
+    global.stage.connect('after-paint', (s, v) => {
+      if (v.layout.x == 0 && cur)
+        cur[2] = GLib.get_monotonic_time();
+    }),
+  ];
   return true;
 })()
 '''
@@ -518,6 +546,7 @@ def overview_cadence():
     log('  cadence tolerances: %s (%s)' % (tol, 'GPU' if have_gpu() else 'no GPU'))
     gaps = edge = 0
     total, show, render, wait, core = [], [], [], [], []
+    first_steps = []
     timeouts0 = frame_timeouts()
     ev(DISPATCH_JS)
     for i in range(CADENCE_RUNS):
@@ -530,12 +559,14 @@ def overview_cadence():
             time.sleep(1.2)
             converge('overview %s %d' % (what, i), 10, lambda c, u: u['overview'] == (what == 'show'))
             d = ev('(() => { const r = global._rtDispatch; global._rtDispatch = []; return r; })()') or []
+            dp = ev('(() => { const r = global._rtPhases; global._rtPhases = []; return r; })()') or []
             a = animation([f for f in shown() if f[0] > t0])
             if os.environ.get('CADENCE_DUMP') == '1':
-                # the frames' timeline, µs: the UI's frame starts, and the
-                # core's (shown, committed, painted) of each frame shown
+                # the frames' timeline, µs: the UI's frame starts, their
+                # phases [start, updated, painted], and the core's (shown,
+                # committed, painted) of each frame shown
                 with open(os.path.join(R, 'cadence-%s%d.json' % (what, i)), 'w') as f:
-                    json.dump(dict(starts=d, shown=painted_too(t0)), f)
+                    json.dump(dict(starts=d, phases=dp, shown=painted_too(t0)), f)
             t = [f[0] for f in a]
             iv = [round((y - x) / 1000, 1) for x, y in zip(t, t[1:])]
             log('  %s %d: %d frames, intervals (ms) %s' % (what, i, len(a), iv))
@@ -557,13 +588,25 @@ def overview_cadence():
                     total.append(st - u[-1])
                     render.append(c - u[-1])
                 show.append(st - c)
+            # the opening's progress in the frames shown: its first step
+            # against its second (MUTTER_RT_TIMELINE_FIRST_STEP)
+            if what == 'show':
+                starts = [p[0] for p in dp]
+                prog = []
+                for st, c in a:
+                    k = bisect.bisect_right(starts, c) - 1
+                    if k >= 0 and dp[k][3] >= 0:
+                        prog.append(dp[k][3])
+                steps = [y - x for x, y in zip(prog, prog[1:])]
+                if len(steps) > 1 and steps[1] > 0:
+                    first_steps.append(round(steps[0] / steps[1], 1))
             # commit to shown split: waiting for the core's paint, and the
             # core's paint to the screen (its own frame)
             for st, c, pt in painted_too(t0):
                 if pt and a and a[0][0] < st <= a[-1][0]:
                     wait.append(pt - c)
                     core.append(st - pt)
-    ev('global.stage.disconnect(global._rtDispatchId); true')
+    ev('global._rtDispatchIds.forEach(id => global.stage.disconnect(id)); true')
     # every UI frame taken by the core: one it never takes is presented
     # after DEFERRED_TIMEOUT_MS (a frame of 100 ms)
     timeouts = frame_timeouts() - timeouts0
@@ -574,6 +617,13 @@ def overview_cadence():
     # a virtual monitor, with other clients drawing)
     log('  cadence: frames shown twice inside the animations: %d in %d transitions '
         '(%d in first or last intervals)' % (gaps, 2 * CADENCE_RUNS, edge))
+    # the frame that starts the opening builds the overview (30-40 ms at
+    # 60 Hz): counted in full, the second frame jumped half the way (first
+    # step 4-11 times the second); capped at a refresh, the steps are even
+    # (ease-out: the first a little longer)
+    if os.environ.get('MUTTER_RT_TIMELINE_FIRST_STEP') != '0':
+        check(first_steps and max(first_steps) <= 2.5,
+              'cadence: the opening starts with even steps: first step / second %s' % first_steps)
     log('  latency (ms, p50/p90/max): frame start to shown %.1f/%.1f/%.1f, frame start to '
         'commit %.1f/%.1f/%.1f, commit to shown %.1f/%.1f/%.1f' %
         tuple(pct(v, p) for v in (total, render, show) for p in (0.5, 0.9, 1.0)))

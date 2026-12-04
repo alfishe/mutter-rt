@@ -114,6 +114,13 @@ void clutter_frame_clock_set_skip_lone_overruns (ClutterFrameClock *frame_clock,
                                                  gboolean           skip);
 
 CLUTTER_EXPORT
+void clutter_frame_clock_set_cap_timeline_first_step (ClutterFrameClock *frame_clock,
+                                                      gboolean           cap);
+
+CLUTTER_EXPORT
+gboolean clutter_frame_clock_get_cap_timeline_first_step (ClutterFrameClock *frame_clock);
+
+CLUTTER_EXPORT
 void clutter_frame_clock_set_deadline_evasion (ClutterFrameClock *frame_clock,
                                                int64_t            deadline_evasion_us);
 

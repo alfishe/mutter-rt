@@ -76,6 +76,8 @@
 
 #include "config.h"
 
+#include <math.h>
+
 #include "clutter/clutter-timeline.h"
 
 #include "clutter/clutter-actor-private.h"
@@ -88,6 +90,7 @@
 #include "clutter/clutter-mutter.h"
 #include "clutter/clutter-private.h"
 #include "clutter/clutter-timeline-private.h"
+#include "clutter/clutter-timeline-step.h"
 
 typedef struct _ClutterTimelinePrivate
 {
@@ -146,6 +149,9 @@ typedef struct _ClutterTimelinePrivate
    * a tick from the frame clock
    */
   guint waiting_first_tick : 1;
+  /* the next tick is the second: its step is capped
+   * (clutter-timeline-step.h) */
+  guint waiting_second_tick : 1;
   guint auto_reverse       : 1;
 } ClutterTimelinePrivate;
 
@@ -1050,6 +1056,7 @@ set_is_playing (ClutterTimeline *timeline,
   if (priv->is_playing)
     {
       priv->waiting_first_tick = TRUE;
+      priv->waiting_second_tick = FALSE;
       priv->current_repeat = 0;
 
       maybe_add_timeline (timeline);
@@ -1731,6 +1738,23 @@ _clutter_timeline_advance (ClutterTimeline *timeline,
  * The @timeline will use this interval to emit the #ClutterTimeline::new-frame
  * signal and eventually skip frames.
  */
+/* the cap of a timeline's first step: its frame clock's refresh interval,
+ * rounded up (ms), when the frame clock asks for it
+ * (clutter_frame_clock_set_cap_timeline_first_step); else 0, no cap */
+static int64_t
+first_step_cap_ms (ClutterTimelinePrivate *priv)
+{
+  float rate;
+
+  if (!priv->frame_clock ||
+      !clutter_frame_clock_get_cap_timeline_first_step (priv->frame_clock))
+    return 0;
+  rate = clutter_frame_clock_get_refresh_rate (priv->frame_clock);
+  if (rate <= 0)
+    return 0;
+  return (int64_t) ceilf (1000.f / rate);
+}
+
 void
 _clutter_timeline_do_tick (ClutterTimeline *timeline,
                            gint64           tick_time)
@@ -1763,6 +1787,7 @@ _clutter_timeline_do_tick (ClutterTimeline *timeline,
       priv->last_frame_time = tick_time;
       priv->msecs_delta = 0;
       priv->waiting_first_tick = FALSE;
+      priv->waiting_second_tick = TRUE;
       clutter_timeline_do_frame (timeline);
     }
   else
@@ -1782,7 +1807,14 @@ _clutter_timeline_do_tick (ClutterTimeline *timeline,
           return;
         }
 
-      if (msecs != 0)
+      if (msecs != 0 && priv->waiting_second_tick)
+        {
+          priv->waiting_second_tick = FALSE;
+          priv->last_frame_time = tick_time;
+          priv->msecs_delta = clutter_timeline_first_step (msecs, first_step_cap_ms (priv));
+          clutter_timeline_do_frame (timeline);
+        }
+      else if (msecs != 0)
         {
           /* Avoid accumulating error */
           priv->last_frame_time += msecs;

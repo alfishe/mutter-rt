@@ -99,6 +99,9 @@ struct _ClutterFrameClock
    * (clutter_frame_clock_set_skip_lone_overruns) */
   gboolean skip_lone_overruns;
   gboolean last_update_overran;
+  /* the first step of its timelines is at most a refresh
+   * (clutter_frame_clock_set_cap_timeline_first_step) */
+  gboolean cap_timeline_first_step;
 
   float refresh_rate;
   int64_t refresh_interval_us;
@@ -1515,6 +1518,25 @@ clutter_frame_clock_set_skip_lone_overruns (ClutterFrameClock *frame_clock,
                                             gboolean           skip)
 {
   frame_clock->skip_lone_overruns = skip;
+}
+
+/*
+ * mutter-rt: the step from a timeline's first frame to its second is at most
+ * one refresh (clutter-timeline-step.h): an animation whose first frame
+ * builds what it animates starts with even steps instead of a jump. Off by
+ * default: a timeline otherwise follows the clock, whatever its frames took.
+ */
+void
+clutter_frame_clock_set_cap_timeline_first_step (ClutterFrameClock *frame_clock,
+                                                 gboolean           cap)
+{
+  frame_clock->cap_timeline_first_step = cap;
+}
+
+gboolean
+clutter_frame_clock_get_cap_timeline_first_step (ClutterFrameClock *frame_clock)
+{
+  return frame_clock->cap_timeline_first_step;
 }
 
 static void

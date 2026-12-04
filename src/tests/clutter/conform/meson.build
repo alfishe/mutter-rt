@@ -38,6 +38,7 @@ clutter_conform_tests_general_tests = [
   'frame-clock',
   'frame-clock-estimate',
   'frame-clock-timeline',
+  'timeline-first-step',
   'grab',
   'gesture',
   'gesture-relationship',

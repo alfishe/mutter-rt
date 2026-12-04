@@ -520,6 +520,23 @@ ui_skip_lone_overruns (void)
   return skip;
 }
 
+/*
+ * The overview's opening builds it in its first frame (28-42 ms at 60 Hz,
+ * offscreens for icons' shadows and the like): its animations, started in
+ * that frame, jumped two or three refreshes into their course at the second.
+ * The first step of a UI timeline is now at most a refresh
+ * (clutter-timeline-step.h). MUTTER_RT_TIMELINE_FIRST_STEP=0: stock (A/B).
+ */
+static gboolean
+ui_cap_timeline_first_step (void)
+{
+  static int cap = -1;
+
+  if (cap < 0)
+    cap = g_strcmp0 (g_getenv ("MUTTER_RT_TIMELINE_FIRST_STEP"), "0") != 0;
+  return cap;
+}
+
 void
 meta_stage_view_defer_fake_swap (MetaStageView *view,
                                  int64_t        counter)
@@ -549,6 +566,9 @@ meta_stage_view_defer_fake_swap (MetaStageView *view,
   clutter_frame_clock_set_skip_lone_overruns (
     clutter_stage_view_get_frame_clock (clutter_view),
     ui_skip_lone_overruns ());
+  clutter_frame_clock_set_cap_timeline_first_step (
+    clutter_stage_view_get_frame_clock (clutter_view),
+    ui_cap_timeline_first_step ());
   closure->deferred_us = now_us;
   g_queue_push_tail (&priv->deferred_queue, closure);
   if (!priv->deferred_timeout_id)
