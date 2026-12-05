@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds rt-cadence, ui-bridge, gpu-burst and shm-pattern:  build-cadence.sh [BUILD_DIR]
+# Builds rt-cadence, ui-bridge, gpu-burst, shm-pattern and shm-resize:  build-cadence.sh [BUILD_DIR]
 # BUILD_DIR relative to the source root, default build-ct (the container's).
 set -eu
 cd "$(dirname "$0")"
@@ -24,3 +24,5 @@ cc -O2 -g -Wall -Wextra -Wno-unused-parameter gpu-burst.c \
   $(pkg-config --cflags --libs egl glesv2 gbm) -lm -o "$D/gpu-burst"
 cc -O2 -g -Wall -Wextra -Wno-unused-parameter -I"$O" shm-pattern.c "$O"/xdg-shell-protocol.c \
   $(pkg-config --cflags --libs wayland-client) -o "$D/shm-pattern"
+cc -O2 -g -Wall -Wextra -Wno-unused-parameter -I"$O" shm-resize.c "$O"/xdg-shell-protocol.c \
+  $(pkg-config --cflags --libs wayland-client) -o "$D/shm-resize"

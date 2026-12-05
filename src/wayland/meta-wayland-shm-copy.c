@@ -115,6 +115,8 @@ struct _MetaWaylandShmCopyJob
   int wait_fd;  /* GL's last frame, -1: none */
   gboolean ok;
   gboolean vulkan_failed;  /* not just this buffer: no more copies */
+  const char *failure;  /* the step that failed */
+  VkResult result;
 };
 
 typedef struct
@@ -507,17 +509,22 @@ run_copy (MetaWaylandShmCopyJob *job)
       if (!ensure_staging (job->size))
         {
           job->vulkan_failed = TRUE;
+          job->failure = "staging buffer";
           return FALSE;
         }
       if (!fill_staging (job))
-        return FALSE;
+        {
+          job->failure = "reading the client's buffer";
+          return FALSE;
+        }
       source = copier.staging;
       base = 0;
     }
   job->vulkan_failed = TRUE;  /* until the copy went through */
 
-  if (vkResetCommandBuffer (cb, 0) != VK_SUCCESS ||
-      vkBeginCommandBuffer (cb, &begin_info) != VK_SUCCESS)
+  job->failure = "command buffer";
+  if ((job->result = vkResetCommandBuffer (cb, 0)) != VK_SUCCESS ||
+      (job->result = vkBeginCommandBuffer (cb, &begin_info)) != VK_SUCCESS)
     return FALSE;
   if (!job->image->initialized)
     image_barrier (cb, job->image, VK_IMAGE_LAYOUT_UNDEFINED,
@@ -561,7 +568,7 @@ run_copy (MetaWaylandShmCopyJob *job)
                           VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
                           0, 0, NULL, 0, NULL, 1, &barrier);
   }
-  if (vkEndCommandBuffer (cb) != VK_SUCCESS)
+  if ((job->result = vkEndCommandBuffer (cb)) != VK_SUCCESS)
     return FALSE;
 
   if (job->wait_fd >= 0)
@@ -584,11 +591,15 @@ run_copy (MetaWaylandShmCopyJob *job)
         }
     }
 
-  if (vkQueueSubmit (copier.queue, 1, &submit_info, copier.fence) != VK_SUCCESS)
+  job->failure = "submit";
+  if ((job->result = vkQueueSubmit (copier.queue, 1, &submit_info,
+                                    copier.fence)) != VK_SUCCESS)
     return FALSE;
-  if (vkWaitForFences (copier.device, 1, &copier.fence, VK_TRUE,
-                       5 * G_TIME_SPAN_SECOND * 1000) != VK_SUCCESS)
+  job->failure = "waiting for the copy";
+  if ((job->result = vkWaitForFences (copier.device, 1, &copier.fence, VK_TRUE,
+                                      5 * G_TIME_SPAN_SECOND * 1000)) != VK_SUCCESS)
     return FALSE;
+  job->failure = NULL;
   vkResetFences (copier.device, 1, &copier.fence);
   job->image->initialized = TRUE;
   job->vulkan_failed = FALSE;
@@ -866,8 +877,9 @@ on_done (int          fd,
       if (job->vulkan_failed && g_atomic_int_get (&copier.state) == STATE_READY)
         {
           g_atomic_int_set (&copier.state, STATE_OFF);
-          g_warning ("mutter-rt: shm copy failed, wl_shm buffers are uploaded "
-                     "on the main thread from now on");
+          g_warning ("mutter-rt: shm copy failed (%s, VkResult %d), wl_shm "
+                     "buffers are uploaded on the main thread from now on",
+                     job->failure ? job->failure : "?", job->result);
         }
       job->dispatch = NULL;
       if (dispatch)
@@ -1276,12 +1288,18 @@ meta_wayland_shm_copy_commit (MetaWaylandSurface      *surface,
                                : NULL;
   damage = buffer_damage (surface, pending, width, height);
 
-  /* every image lacks the new damage, also when this commit is uploaded */
+  /* every image lacks the new damage, also when this commit is uploaded.
+   * Clipped to each image: one of another size still shown now may be
+   * picked again once a resize comes back to its size, and a copy past its
+   * edges is refused by the copy engine (device lost). */
   for (i = 0; surface_copy && i < surface_copy->images->len; i++)
     {
       Image *other = g_ptr_array_index (surface_copy->images, i);
 
       mtk_region_union (other->stale, damage);
+      mtk_region_intersect_rectangle (other->stale,
+                                      &(MtkRectangle) { 0, 0, other->width,
+                                                        other->height });
     }
 
   if (!drm_format || (int64_t) width * height < MIN_PIXELS || stride % 4 ||

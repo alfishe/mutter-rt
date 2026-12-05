@@ -18,6 +18,8 @@
 #              and VRR (KMS_VM_KERNEL: a readable kernel image)
 #   check.sh   tools/verification/rt-test/check.sh on the host at 240 Hz
 #   shm copy   tools/verification/rt-test/shm_copy_test.py (host)
+#   resize     tools/verification/rt-test/resize_test.py (host): a window
+#              resized every frame next to one drawing every refresh
 #   rttime     tools/verification/rt-test/rttime_test.sh (host)
 #
 # Run from anywhere on the test host (a GPU, docker, the builds configured:
@@ -106,8 +108,13 @@ step "check.sh 240 (host)"
 timeout 900 sh tools/verification/rt-test/check.sh build-o2/src/mutter 240 > "$G/check.log" 2>&1
 grep -E "^(PASS|FAIL)" "$G/check.log"
 step "shm copy (host)"
+sh tools/verification/rt-test/build-cadence.sh build-o2 > "$G/tools-o2.log" 2>&1 ||
+  echo "FAIL build of the test clients (build-o2)"
 timeout 900 python3 tools/verification/rt-test/shm_copy_test.py build-o2 > "$G/shm.log" 2>&1
 sum "$G/shm.log"
+step "resize (host)"
+timeout 300 python3 tools/verification/rt-test/resize_test.py build-o2 > "$G/resize.log" 2>&1
+sum "$G/resize.log"
 step "rttime (host)"
 timeout 300 sh tools/verification/rt-test/rttime_test.sh build-o2 > "$G/rttime.log" 2>&1
 sum "$G/rttime.log"

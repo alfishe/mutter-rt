@@ -153,6 +153,7 @@ The tests are in `tools/verification/`:
 | `mirror/` | The state mirror: what a UI client sees matches the core. |
 | `shell-ui/shell_ui_test.py` | gnome-shell as the UI process: windows, stacking, focus and workspaces match the core; the shell's requests act on the core; the panel's struts; the overview opens and animates a frame every refresh. |
 | `rt-test/shm_copy_test.py` | wl_shm copy off the main thread. |
+| `rt-test/resize_test.py` | A window resized every frame (wl_shm) does not take refreshes from the others; the copy stays on the GPU. |
 | `rt-test/rttime_test.sh` | The real-time budget drops to normal scheduling instead of the session being killed. |
 | `run_all.sh` | All of the above in a row, with the builds and clutter's conformance tests. |
 
