@@ -116,6 +116,28 @@ reaches it through `session-shell.sh`). Unset means the default.
 | `MUTTER_RT_BUILD=DIR` | `build-o2` | `session-shell.sh`: the build to run. |
 | `MUTTER_RT_UI_BRIDGE_LOG=FILE` | | `bridge` mode: `ui-bridge`'s per-frame log. |
 
+### The UI's rendering and the shell's JS
+
+| Variable | Default | |
+|---|---|---|
+| `MUTTER_RT_UI_LONE_OVERRUN=0` | on | Off: a lone UI frame over the budget raises the UI's render time estimate, as in stock. |
+| `MUTTER_RT_TIMELINE_FIRST_STEP=0` | on | Off: a UI animation's first step follows the clock, as in stock (the frame that builds the overview jumps it). |
+| `MUTTER_RT_FBO_POOL=0` | on | Off: every offscreen gets a new FBO, as in stock. |
+| `MUTTER_RT_TEXTURE_POOL=0` | on | Off: every texture gets a new GL texture, as in stock. |
+| `MUTTER_RT_UI_JS=0` | on | `session-shell.sh`: the UI without mutter-rt's changes to the shell's JS (`data/rt-ui-shell`). |
+| `MUTTER_RT_UI_DEFER_OVERVIEW_TEARDOWN=0` | on | Off: the overview's views are destroyed in the closing's last frame, as in stock. |
+
+mutter-rt's changes to the shell's JS are an extension, `mutter-rt-ui@mutter-rt`,
+loaded only into the UI process: `session-shell.sh` gives the UI a data
+directory where the session mode (e.g. `ubuntu`) has the extension among
+its mode extensions (for the built-in `user` mode: a mode `mutter-rt-user`
+on top of it). Each change checks every shell function it wraps or relies
+on: it must be there, take the same arguments and still have the steps the
+change works with (other edits to it do not matter); when any check fails,
+that change is not installed and the shell runs as it is (a warning in the
+log). The
+extension's state: `Main.extensionManager.lookup('mutter-rt-ui@mutter-rt').stateObj.patches`.
+
 `MUTTER_RT_APP_WAYLAND_DISPLAY`, `MUTTER_RT_CORE_SOCKET` and
 `MUTTER_RT_UI_ANY_CLIENT` are set internally or by the tests.
 

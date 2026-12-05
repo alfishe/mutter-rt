@@ -96,6 +96,9 @@ B = os.path.dirname(os.path.dirname(M))
 R = os.environ.get('SHELL_UI_DIR') or os.path.join(B, 'shell-ui-test')
 shutil.rmtree(R, ignore_errors=True)
 os.makedirs(R)
+# mutter-rt's extension of the UI (data/rt-ui-shell)
+UI_JS_UUID = 'mutter-rt-ui@mutter-rt'
+UI_JS = os.environ.get('MUTTER_RT_UI_JS') != '0'
 RUN = os.path.join(R, 'run')
 os.mkdir(RUN, 0o700)
 DISPLAY = 'rt-core'
@@ -548,6 +551,7 @@ def overview_cadence():
     gaps = edge = 0
     total, show, render, wait, core = [], [], [], [], []
     first_steps = []
+    closing_last = []
     dumped = {}
     timeouts0 = frame_timeouts()
     ev(DISPATCH_JS)
@@ -593,6 +597,8 @@ def overview_cadence():
                   max(iv[1:-1] or [0]) * 1000 < tol['inside'] * refresh,
                   'cadence: the overview %s %d animated at the refresh rate: %d frames in %.0f ms, '
                   'longest interval inside %.1f ms' % (what, i, len(a), span / 1000, max(iv[1:-1] or [0])))
+            if what in ('hide', 'zoom') and iv:
+                closing_last.append(iv[-1])
             late = [k for k, x in enumerate(iv) if x * 1000 >= 1.5 * refresh]
             mid = [k for k in late if 0 < k < len(iv) - 1]
             gaps += len(mid)
@@ -632,6 +638,7 @@ def overview_cadence():
     # a virtual monitor, with other clients drawing)
     log('  cadence: frames shown twice inside the animations: %d in %d transitions '
         '(%d in first or last intervals)' % (gaps, 4 * CADENCE_RUNS, edge))
+    log('  cadence: the closings\' last intervals (ms) %s' % closing_last)
     # the frame that starts the opening builds the overview (30-40 ms at
     # 60 Hz): counted in full, the second frame jumped half the way (first
     # step 4-11 times the second); capped at a refresh, the steps are even
@@ -649,6 +656,102 @@ def overview_cadence():
     check(total and pct(total, 0.5) * 1000 <= tol['latency'] * refresh,
           'latency: half the frames shown within %d refreshes of their start (%.1f ms)' %
           (tol['latency'], pct(total, 0.5)))
+
+
+UI_JS_EXT = "Main.extensionManager.lookup('%s')" % UI_JS_UUID
+# the overview's views as the shell has them: the WorkspacesDisplay's, the
+# secondary monitors' displays in overviewGroup, the teardowns pending
+VIEWS_JS = ("(() => { const wd = Main.overview._overview.controls._workspacesDisplay;"
+            " const sec = Main.layoutManager.overviewGroup.get_children()"
+            ".filter(a => a.constructor.name.endsWith('SecondaryMonitorDisplay')).length;"
+            " const p = %s?.stateObj?.patch?.('deferOverviewTeardown');"
+            " return [wd._workspacesViews.length, sec, p ? p.pending : -1]; })()" % UI_JS_EXT)
+
+
+def ui_js_checks():
+    """mutter-rt's changes to the shell's JS: on, each one off when the
+    shell's code differs, and the deferred teardown of the overview."""
+    if not UI_JS:
+        return
+    patches = ev('%s?.stateObj?.patches ?? null' % UI_JS_EXT)
+    if os.environ.get('MUTTER_RT_UI_DEFER_OVERVIEW_TEARDOWN') == '0':
+        check(patches and patches.get('deferOverviewTeardown') == 'off (env)',
+              'ui js: the deferred overview teardown off by its switch: %s' % patches)
+        return
+    check(patches and patches.get('deferOverviewTeardown') == 'on',
+          'ui js: mutter-rt\'s extension loaded in the UI, its patches on: %s' % patches)
+    if not patches or patches.get('deferOverviewTeardown') != 'on':
+        return
+    log('  ui js: overview teardowns by what ran them: %s' %
+        ev("%s.stateObj.patch('deferOverviewTeardown').flushes" % UI_JS_EXT))
+    monitors = ev('Main.layoutManager.monitors.length')
+    # closed: nothing left of the overview's views once the closing's last
+    # frame is painted and the shell idle
+    v = ev(VIEWS_JS)
+    check(v == [0, 0, 0], 'ui js: closed, the overview\'s views torn down after the closing: %s' % v)
+    # reopened before the deferred teardown ran (from the 'hidden' signal,
+    # before the closing's last frame is painted): the closing's views still
+    # there then (the secondary monitors' displays in overviewGroup: stock
+    # destroyed them before 'hidden'), the old views go first, one set of
+    # views is shown
+    ev("(() => { const id = Main.overview.connect('hidden', () => {"
+       " Main.overview.disconnect(id);"
+       " GLib.idle_add(GLib.PRIORITY_HIGH, () => {"
+       " global._rtReopen = [%s.stateObj.patch('deferOverviewTeardown').pending, %s[1]];"
+       " Main.overview.show(); return GLib.SOURCE_REMOVE; }); });"
+       " Main.overview.show(); return true; })()" % (UI_JS_EXT, VIEWS_JS))
+    converge('overview open', 10, lambda c, u: u['overview'])
+    time.sleep(1)
+    ev('Main.overview.hide()')
+    time.sleep(1.5)
+    if converge('overview closed and reopened', 10,
+                lambda c, u: u['overview'] and ev('global._rtReopen') is not None):
+        time.sleep(1)
+        at = ev('global._rtReopen')
+        v = ev(VIEWS_JS)
+        check(at == [monitors, monitors - 1] and v == [monitors, monitors - 1, 0],
+              'ui js: reopened before the teardown, one set of views: %s (at the reopening: %s '
+              'views pending, %s secondary displays)' % (v, at and at[0], at and at[1]))
+    ev('Main.overview.hide()')
+    converge('overview closed', 10, lambda c, u: not u['overview'])
+    time.sleep(1)
+    # the shell's code changed: other source with the same steps leaves the
+    # change on; a function the patch wraps taking other arguments, or
+    # without the step the patch works with, leaves it out and the shell as
+    # it is; installed again once the code is the original
+    def with_hide(fn):
+        return ev("(() => { const e = %s.stateObj; e.disable();"
+                  " const L = Object.getPrototypeOf(Main.layoutManager);"
+                  " global._rtOrigHide ??= L.hideOverview; L.hideOverview = %s;"
+                  " e.enable(); return e.patches.deferOverviewTeardown; })()" % (UI_JS_EXT, fn))
+
+    def open_close(what):
+        ev('Main.overview.show()')
+        converge('overview open (%s)' % what, 10, lambda c, u: u['overview'])
+        time.sleep(1)
+        ev('Main.overview.hide()')
+        if converge('overview closed (%s)' % what, 10, lambda c, u: not u['overview']):
+            time.sleep(1.5)
+            return ev(VIEWS_JS)
+        return None
+
+    same = ('function () { /* changed elsewhere */ const g = this.overviewGroup;'
+            ' this.overviewGroup.hide(); this.screenTransition.hide();'
+            ' this._inOverview = false; this._updateVisibility(); }')
+    r = with_hide(same)
+    check(r == 'on', 'ui js: installed when the shell\'s code changed around its steps: %s' % r)
+    v = open_close('changed code')
+    check(v == [0, 0, 0], 'ui js: the overview with the changed code: %s' % v)
+    r = with_hide(same.replace('function ()', 'function (animate)'))
+    check(r and r.startswith('skipped: hideOverview: takes 1 arguments'),
+          'ui js: not installed when a function takes other arguments: %s' % r)
+    r = with_hide('function () { return global._rtOrigHide.call(this); }')
+    check(r and r.startswith('skipped: hideOverview: no '),
+          'ui js: not installed when a function lost the step it works with: %s' % r)
+    v = open_close('patch skipped')
+    check(v == [0, 0, -1], 'ui js: the overview works as in stock with the patch skipped: %s' % v)
+    r = with_hide('global._rtOrigHide')
+    check(r == 'on', 'ui js: installed again with the original code: %s' % r)
 
 
 # ---- KMS outputs (--kms): vkms hot plug, the core's DisplayConfig ----
@@ -971,6 +1074,17 @@ ui_cmd = os.environ.get('UI_WRAP', '').split() + ['env', '-u', 'WAYLAND_DISPLAY'
           # the shell's animations, which it turns off on software rendering
           # (the container's): the cadence check
           '--force-animations']
+# mutter-rt's changes to the shell's JS (data/rt-ui-shell): a mode extension
+# of the UI (MUTTER_RT_UI_JS=0: none, the shell as it is)
+if UI_JS:
+    data = os.path.join(R, 'rt-ui-data')
+    mode = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                        '..', '..', '..', 'data', 'rt-ui-shell',
+                                                        'rt-ui-shell-data.py'), '', data],
+                          capture_output=True, text=True, check=True).stdout.strip()
+    at = ui_cmd.index('/usr/bin/gnome-shell')
+    ui_cmd[at:at] = ['XDG_DATA_DIRS=%s:%s' % (data, os.environ.get('XDG_DATA_DIRS', '/usr/local/share:/usr/share'))]
+    ui_cmd += ['--mode=' + mode]
 # UI_OWN_MONITORS=1: the UI's own virtual monitors (not the core's mirrored)
 # (env's assignments after its options: "env A=1 -u X" runs a command "-u")
 own_monitors = 1 if MONITOR_INDEX else 2 if os.environ.get('UI_OWN_MONITORS') == '1' else 0
@@ -1160,6 +1274,7 @@ try:
     converge('overview closed', 10, lambda c, u: not u['overview'])
     layers_dmabuf()
     overview_cadence()
+    ui_js_checks()
 
     # ---- pointer: the core's input reaches the shell through its layer ----
     # (a remote desktop session on the core: relative motion to the top left

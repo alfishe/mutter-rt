@@ -27,6 +27,8 @@
 #                          ui-bridge as the desktop layer
 #   MUTTER_RT_MAIN_REALTIME  as for mutter-rt (default 1 here)
 #   MUTTER_RT_UI_BRIDGE_LOG  ui-bridge's per-frame log (its LOG argument)
+#   MUTTER_RT_UI_JS=0      the UI without mutter-rt's changes to the shell's
+#                          JS (data/rt-ui-shell)
 #   MUTTER_RT_UI_ARGS      more arguments for the UI gnome-shell (e.g.
 #                          --unsafe-mode: org.gnome.Shell.Eval for tests)
 set -u
@@ -52,14 +54,27 @@ done
 shift
 [ -n "$NAME" ] || { echo "session-shell: no --wayland-display" >&2; exit 2; }
 
+# mutter-rt's changes to the shell's JS for the UI (data/rt-ui-shell): its
+# extension as a mode extension, from a data directory of the session's;
+# MUTTER_RT_UI_JS=0: none, the shell as it is
+UI_ENV= UI_MODE=$MODE
+if [ "${MUTTER_RT_UI_JS:-1}" != 0 ]; then
+  D=${XDG_RUNTIME_DIR:-/tmp}/mutter-rt-ui-data-$NAME
+  if UI_MODE=$(python3 "$T/../../../data/rt-ui-shell/rt-ui-shell-data.py" "$MODE" "$D"); then
+    UI_ENV="XDG_DATA_DIRS=$D:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+  else
+    UI_MODE=$MODE
+  fi
+fi
+
 if [ "$SPLIT" != bridge ]; then
   # The UI is on the session's bus: applications reach the shell's
   # services (portals, org.gnome.Shell) as in a stock session; its
   # org.gnome.Mutter.* names queue behind the core's (no --replace).
   MUTTER_RT_UI_COMMAND="env -u WAYLAND_DISPLAY -u MUTTER_RT_MAIN_REALTIME -u GSETTINGS_SCHEMA_DIR \
 ${MUTTER_RT_UI_LIBDIR:+LD_LIBRARY_PATH=$MUTTER_RT_UI_LIBDIR} \
-MUTTER_RT_APP_WAYLAND_DISPLAY=$NAME $SHELL_BIN --headless --wayland --no-x11 \
---wayland-display=$NAME-ui${MODE:+ --mode=$MODE}${MUTTER_RT_UI_ARGS:+ $MUTTER_RT_UI_ARGS}"
+MUTTER_RT_APP_WAYLAND_DISPLAY=$NAME $UI_ENV $SHELL_BIN --headless --wayland --no-x11 \
+--wayland-display=$NAME-ui${UI_MODE:+ --mode=$UI_MODE}${MUTTER_RT_UI_ARGS:+ $MUTTER_RT_UI_ARGS}"
   MUTTER_RT_MAIN_REALTIME=${MUTTER_RT_MAIN_REALTIME:-1} GSETTINGS_SCHEMA_DIR=$B/schemas \
     MUTTER_RT_UI_COMMAND=$MUTTER_RT_UI_COMMAND \
     "$B/src/mutter" --mutter-plugin="$B/src/compositor/plugins/librt.so" "$@" &

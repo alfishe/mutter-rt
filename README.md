@@ -116,6 +116,9 @@ reproducible with `check.sh`):
 - **wl_shm off the main thread.** Shared-memory buffers of clients are
   copied to the GPU on a worker thread, not in the commit on the main
   thread.
+- **The shell's JS, where it costs frames.** A mutter-rt extension in the
+  UI process only (`data/rt-ui-shell`); each of its changes checks the
+  shell code it touches and leaves the shell as it is when that differs.
 - **UI pacing.** The core paces the UI's frames. Above 90 Hz they are
   pipelined with a flip queue, so the shell's animations keep up at high
   refresh rates.
@@ -165,8 +168,8 @@ ninja -C build-o2
   high-refresh and VRR monitors are still to come.
 - Ubuntu 24.04 (mutter 46) only. A port to 26.04 LTS (GNOME 50) is
   planned.
-- The overview's closing ends with one late frame (the shell's JS that
-  tears the overview down). Decorations are best effort by design.
+- Opening the overview costs about 35 ms of the shell's JS at 4K before
+  its first frame. Decorations are best effort by design.
 - Extensions that reach deep into the compositor may need a shim.
 - Not meant for upstreaming. Ubuntu's security updates of mutter have to
   be rebased onto the fork.

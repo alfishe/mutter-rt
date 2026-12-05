@@ -1,0 +1,6 @@
+{
+    "uuid": "mutter-rt-ui@mutter-rt",
+    "name": "mutter-rt UI",
+    "description": "Changes to the shell's JS for gnome-shell as mutter-rt's UI process. Each change checks the code it touches and leaves the shell as it is when that code differs.",
+    "shell-version": ["46"]
+}
