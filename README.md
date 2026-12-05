@@ -168,8 +168,8 @@ ninja -C build-o2
   high-refresh and VRR monitors are still to come.
 - Ubuntu 24.04 (mutter 46) only. A port to 26.04 LTS (GNOME 50) is
   planned.
-- Opening the overview costs about 35 ms of the shell's JS at 4K before
-  its first frame. Decorations are best effort by design.
+- Opening the overview still costs about 15 ms of the shell's JS at 4K
+  before its first frame. Decorations are best effort by design.
 - Extensions that reach deep into the compositor may need a shim.
 - Not meant for upstreaming. Ubuntu's security updates of mutter have to
   be rebased onto the fork.

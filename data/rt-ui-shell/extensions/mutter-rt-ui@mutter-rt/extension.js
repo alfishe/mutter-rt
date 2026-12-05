@@ -15,6 +15,8 @@ import GLib from 'gi://GLib';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as OverviewControls from 'resource:///org/gnome/shell/ui/overviewControls.js';
+import * as WindowPreview from 'resource:///org/gnome/shell/ui/windowPreview.js';
+import * as Workspace from 'resource:///org/gnome/shell/ui/workspace.js';
 import * as WorkspacesView from 'resource:///org/gnome/shell/ui/workspacesView.js';
 
 // null when every [owner, name, arity, patterns] holds (the function is
@@ -47,6 +49,8 @@ class DeferOverviewTeardown {
     static env = 'MUTTER_RT_UI_DEFER_OVERVIEW_TEARDOWN';
 
     constructor() {
+        // keepOverviewViews when on: takes the closing's views instead
+        this.keeper = null;
         this._pending = [];
         this._paintId = 0;
         this._idleId = 0;
@@ -113,7 +117,7 @@ class DeferOverviewTeardown {
                 if (wd && wd.visible && wd._workspacesViews.length === 0) {
                     // not hidden: its views stay as they were
                     wd._workspacesViews = views;
-                } else if (views.length > 0) {
+                } else if (views.length > 0 && !patch.keeper?.keep(views)) {
                     patch._pending.push(...views);
                     patch._schedule();
                 }
@@ -123,7 +127,15 @@ class DeferOverviewTeardown {
         const prepareToEnterOverview = this._prepareToEnterOverview;
         display.prepareToEnterOverview = function () {
             patch.flush('opening');
-            return prepareToEnterOverview.call(this);
+            if (!patch.keeper?.reuse(this))
+                return prepareToEnterOverview.call(this);
+            // the kept views are this opening's: everything else as stock
+            this._updateWorkspacesViews = () => {};
+            try {
+                return prepareToEnterOverview.call(this);
+            } finally {
+                delete this._updateWorkspacesViews;
+            }
         };
     }
 
@@ -155,6 +167,14 @@ class DeferOverviewTeardown {
         });
     }
 
+    // destroys VIEWS with the pending ones, after the next paint
+    discard(views) {
+        if (views.length === 0)
+            return;
+        this._pending.push(...views);
+        this._schedule();
+    }
+
     flush(by) {
         if (this._pending.length > 0)
             this.flushes[by] = (this.flushes[by] ?? 0) + 1;
@@ -175,7 +195,206 @@ class DeferOverviewTeardown {
     }
 }
 
-const PATCHES = {deferOverviewTeardown: DeferOverviewTeardown};
+// Every opening built the workspaces' views anew (_updateWorkspacesViews:
+// a preview per window, the backgrounds, the secondary monitors' displays):
+// 12-21 ms of JS at 4K before the opening's first frame. The closing's views
+// are kept instead (hidden with the overview; they follow the windows and
+// workspaces on their own, as they do while it is open) and the next opening
+// takes them when they are what a new build would make: the same monitors
+// and settings, a WorkspacesView or SecondaryMonitorDisplay per monitor, the
+// workspaces in order, every workspace with a preview for exactly the
+// windows a new one would take. Then: the stacking synced, overlays hidden,
+// previews' opacity as new ones get it, the primary view's visibility as
+// the display has it. Anything else: they
+// are destroyed and built anew as stock does. A change of monitors destroys
+// them at once. Works through deferOverviewTeardown (its hideOverview takes
+// the closing's views).
+class KeepOverviewViews {
+    static env = 'MUTTER_RT_UI_KEEP_OVERVIEW_VIEWS';
+
+    constructor(ext) {
+        this._ext = ext;
+        this._kept = null;
+        this._key = null;
+        // false: the closing's views go to the teardown (tests)
+        this.active = true;
+        this.reuses = 0;
+        // openings that built anew though views were kept, by why
+        this.misses = {};
+    }
+
+    expected() {
+        const display = WorkspacesView.WorkspacesDisplay.prototype;
+        const workspace = Workspace.Workspace.prototype;
+        return [
+            // the opening builds the views through this method (the shell's
+            // function: deferOverviewTeardown wraps it)
+            [{prepareToEnterOverview: this._defer()._prepareToEnterOverview},
+                'prepareToEnterOverview', 0, [/\bthis\._updateWorkspacesViews\(\)/]],
+            // what a build makes: a view per monitor, the primary one's
+            // visibility from the display
+            [display, '_updateWorkspacesViews', 0, [
+                /\bnew WorkspacesView\(/, /\bnew SecondaryMonitorDisplay\(/,
+                /\b_primaryIndex\s*=\s*Main\.layoutManager\.primaryIndex/,
+                /\.visible\s*=\s*this\._primaryVisible/]],
+            [WorkspacesView.WorkspacesView.prototype, 'syncStacking', 1, []],
+            [WorkspacesView.SecondaryMonitorDisplay.prototype, 'syncStacking', 1, []],
+            // which windows a workspace takes
+            [workspace, '_init', 3, [/\b_isMyWindow\b/, /\b_isOverviewWindow\(/]],
+            [workspace, '_isMyWindow', 1, []],
+            [workspace, '_isOverviewWindow', 1, []],
+            [WindowPreview.WindowPreview.prototype, 'hideOverlay', 1, []],
+            // a preview's opacity as a new one gets it (sets it only for
+            // windows not showing: a kept one stays transparent once its
+            // window is unminimized)
+            [Workspace.WorkspaceLayout.prototype, '_syncOpacity', 2, [/\.opacity\s*=/]],
+        ];
+    }
+
+    _defer() {
+        return this._ext.patch('deferOverviewTeardown');
+    }
+
+    check() {
+        if (!this._defer())
+            return 'deferOverviewTeardown not on';
+        return mismatch(this.expected());
+    }
+
+    get kept() {
+        return this._kept?.length ?? 0;
+    }
+
+    enable() {
+        this._defer().keeper = this;
+        Main.layoutManager.connectObject('monitors-changed', () => this.drop(), this);
+    }
+
+    disable() {
+        Main.layoutManager.disconnectObject(this);
+        const defer = this._defer();
+        if (defer?.keeper === this)
+            defer.keeper = null;
+        this.drop();
+    }
+
+    // the closing's views: true when kept
+    keep(views) {
+        if (!this.active)
+            return false;
+        this.drop();
+        this._kept = views;
+        this._key = this._config();
+        return true;
+    }
+
+    // the kept views to the teardown
+    drop() {
+        const views = this._kept ?? [];
+        this._kept = null;
+        this._defer()?.discard(views);
+    }
+
+    // what decides which views a build makes, besides the windows
+    _config() {
+        const layout = Main.layoutManager;
+        const settings = Main.overview._overview?.controls?._workspacesDisplay?._settings;
+        return JSON.stringify([
+            layout.primaryIndex,
+            layout.monitors.map(m => [m.x, m.y, m.width, m.height, m.geometry_scale]),
+            settings?.get_boolean('workspaces-only-on-primary'),
+        ]);
+    }
+
+    static workspaces(view) {
+        const inner = view instanceof WorkspacesView.SecondaryMonitorDisplay
+            ? view._workspacesView : view;
+        return inner?._workspaces ?? (inner?._workspace ? [inner._workspace] : null);
+    }
+
+    // null when VIEWS are what a build would make now, else why not
+    _differs(views) {
+        if (this._config() !== this._key)
+            return 'config';
+        const {primaryIndex, monitors} = Main.layoutManager;
+        if (views.length !== monitors.length)
+            return 'monitors';
+        const all = global.get_window_actors().map(a => a.meta_window);
+        for (let i = 0; i < views.length; i++) {
+            const view = views[i];
+            const Want = i === primaryIndex
+                ? WorkspacesView.WorkspacesView : WorkspacesView.SecondaryMonitorDisplay;
+            if (!(view instanceof Want) || !view.get_parent())
+                return 'view';
+            const workspaces = KeepOverviewViews.workspaces(view);
+            if (!workspaces)
+                return 'workspaces';
+            if (workspaces.length > 1 || workspaces[0]?.metaWorkspace) {
+                const manager = global.workspace_manager;
+                if (workspaces.length !== manager.n_workspaces ||
+                    workspaces.some((ws, j) =>
+                        ws.metaWorkspace !== manager.get_workspace_by_index(j)))
+                    return 'workspaces';
+            }
+            for (const ws of workspaces) {
+                if (!(ws instanceof Workspace.Workspace) || ws.monitorIndex !== i)
+                    return 'workspaces';
+                const want = all.filter(w => ws._isMyWindow(w) && ws._isOverviewWindow(w));
+                const have = ws._windows.map(p => p.metaWindow);
+                if (have.length !== want.length || new Set(have).size !== have.length ||
+                    want.some(w => !have.includes(w)))
+                    return 'windows';
+            }
+        }
+        return null;
+    }
+
+    // the kept views into DISPLAY for its opening: true when taken
+    reuse(display) {
+        const views = this._kept;
+        if (!views)
+            return false;
+        this._kept = null;
+        let why;
+        try {
+            why = this._differs(views);
+        } catch (e) {
+            why = `${e}`;
+        }
+        if (why) {
+            this.misses[why] = (this.misses[why] ?? 0) + 1;
+            // as _updateWorkspacesViews would, before its build
+            for (const view of views)
+                view.destroy();
+            return false;
+        }
+        display._primaryIndex = Main.layoutManager.primaryIndex;
+        display._workspacesViews = views;
+        views[display._primaryIndex].visible = display._primaryVisible;
+        const stack = {};
+        global.get_window_actors().forEach((a, i) => {
+            stack[a.meta_window.get_stable_sequence()] = i;
+        });
+        for (const view of views) {
+            view.syncStacking(stack);
+            for (const ws of KeepOverviewViews.workspaces(view)) {
+                const layout = ws._container.layout_manager;
+                for (const preview of ws._windows) {
+                    preview.hideOverlay(false);
+                    preview.opacity = 255;
+                    layout._syncOpacity(preview, preview.metaWindow);
+                }
+            }
+        }
+        this.reuses++;
+        return true;
+    }
+}
+
+const PATCHES = {
+    deferOverviewTeardown: DeferOverviewTeardown,
+    keepOverviewViews: KeepOverviewViews,
+};
 
 export default class MutterRtUiExtension extends Extension {
     enable() {
@@ -187,7 +406,7 @@ export default class MutterRtUiExtension extends Extension {
                 this.patches[name] = 'off (env)';
                 continue;
             }
-            const patch = new Patch();
+            const patch = new Patch(this);
             let why;
             try {
                 why = patch.check();
@@ -206,7 +425,7 @@ export default class MutterRtUiExtension extends Extension {
     }
 
     disable() {
-        for (const patch of Object.values(this._on ?? {}))
+        for (const patch of Object.values(this._on ?? {}).reverse())
             patch.disable();
         this._on = {};
         this.patches = {};

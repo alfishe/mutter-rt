@@ -666,14 +666,123 @@ VIEWS_JS = ("(() => { const wd = Main.overview._overview.controls._workspacesDis
             ".filter(a => a.constructor.name.endsWith('SecondaryMonitorDisplay')).length;"
             " const p = %s?.stateObj?.patch?.('deferOverviewTeardown');"
             " return [wd._workspacesViews.length, sec, p ? p.pending : -1]; })()" % UI_JS_EXT)
+UI_JS_KEEP = "%s.stateObj.patch('keepOverviewViews')" % UI_JS_EXT
+# what the open overview's views show: per view its class, visibility and
+# parent, per workspace its index, monitor and frozen layout, per preview
+# (in stacking order) its window, overlay, visibility, opacity, windows
+# (with attached dialogs) and allocation
+VIEWS_SHOWN_JS = (
+    "(() => { const wd = Main.overview._overview.controls._workspacesDisplay;"
+    " const ws = v => { const i = v._workspacesView ?? v;"
+    " return i._workspaces ?? (i._workspace ? [i._workspace] : []); };"
+    " return wd._workspacesViews.map(v => [v.constructor.name, v.visible,"
+    " v.get_parent()?.constructor.name, ws(v).map(w => ["
+    " w.metaWorkspace ? w.metaWorkspace.index() : null, w.monitorIndex,"
+    " w._container.layout_manager.layout_frozen,"
+    " w._container.get_children().filter(c => c.metaWindow).map(c => {"
+    " const b = c.get_allocation_box(); return [c.metaWindow.title, c._overlayShown,"
+    " c.visible, c.opacity, c.window_container.layout_manager.get_windows().length,"
+    " [b.x1, b.y1, b.x2, b.y2].map(Math.round)]; })])]); })()")
+
+
+def keep_checks(patches):
+    """The overview's views kept between openings: an opening takes them
+    when they are what a build would make, and they show what new ones
+    show, after each change made while the overview was closed."""
+    if os.environ.get('MUTTER_RT_UI_DEFER_OVERVIEW_TEARDOWN') == '0':
+        check(str(patches.get('keepOverviewViews')).startswith('skipped: deferOverviewTeardown'),
+              'ui js: no kept overview views without the deferred teardown: %s' % patches)
+        return
+    if os.environ.get('MUTTER_RT_UI_KEEP_OVERVIEW_VIEWS') == '0':
+        check(patches.get('keepOverviewViews') == 'off (env)',
+              'ui js: the kept overview views off by their switch: %s' % patches)
+        return
+    check(patches.get('keepOverviewViews') == 'on',
+          'ui js: the overview\'s views kept between openings: %s' % patches.get('keepOverviewViews'))
+    if patches.get('keepOverviewViews') != 'on':
+        return
+    log('  ui js: openings with the kept views: %s, built anew: %s' %
+        (ev(UI_JS_KEEP + '.reuses'), ev(UI_JS_KEEP + '.misses')))
+    kept = ev(UI_JS_KEEP + '.kept')
+    v = ev(VIEWS_JS)
+    monitors = ev('Main.layoutManager.monitors.length')
+    check(kept == monitors and v == [0, monitors - 1, 0],
+          'ui js: closed, the views kept: %s (%s views as the shell has them)' % (kept, v))
+
+    def shown(what):
+        ev('Main.overview.show()')
+        if not converge('overview open (%s)' % what, 10, lambda c, u: u['overview']):
+            return None
+        time.sleep(1.2)
+        r = ev(VIEWS_SHOWN_JS)
+        ev('Main.overview.hide()')
+        converge('overview closed (%s)' % what, 10, lambda c, u: not u['overview'])
+        time.sleep(1.5)
+        return r
+
+    def same(what, change=None, miss=None):
+        if change:
+            change()
+            time.sleep(1)
+        before = [ev(UI_JS_KEEP + '.reuses'), ev(UI_JS_KEEP + '.misses')]
+        a = shown(what)
+        after = [ev(UI_JS_KEEP + '.reuses'), ev(UI_JS_KEEP + '.misses')]
+        ev(UI_JS_KEEP + '.drop()')
+        time.sleep(1.5)
+        b = shown(what + ', built anew')
+        if miss:
+            took = after[0] == before[0] and after[1].get(miss, 0) == before[1].get(miss, 0) + 1
+        else:
+            took = after[0] == before[0] + 1 and after[1] == before[1]
+        check(took, 'ui js: %s: the opening %s the kept views (reuses, misses: %s -> %s)' %
+              (what, 'built anew instead of' if miss else 'took', before, after))
+        check(a and a == b, 'ui js: %s: the kept views show what new ones show%s' %
+              (what, '' if a == b else ': %s / %s' % (a, b)))
+        if a != b:
+            log('  kept: %s' % a)
+            log('  new:  %s' % b)
+
+    same('as closed')
+    same('another window raised', lambda: ev(
+        "(() => { const ws = global.display.sort_windows_by_stacking("
+        "global.workspace_manager.get_active_workspace().list_windows()"
+        ".filter(w => w.window_type === 0 && !w.minimized));"
+        " ws[0]?.activate(global.get_current_time()); return ws.length; })()"))
+    k = app('K', 120)
+    same('a new window', lambda: converge(
+        'window K in the shell', 10, lambda c, u: any(w['title'] == 'K' for w in u['W'])))
+    same('a window moved and resized',
+         lambda: call('K', 'w.move_resize_frame(true, 200, 150, 900, 600)'))
+    same('a window minimized', lambda: call('K', 'w.minimize()'))
+    same('a window on another workspace', lambda: call(
+        'K', 'w.unminimize(); w.change_workspace_by_index('
+        'global.workspace_manager.n_workspaces - 1, false)'))
+
+    def close_k():
+        k.terminate()
+        k.wait()
+        converge('window K gone', 10, lambda c, u: not any(w['title'] == 'K' for w in u['W']))
+    same('a window closed, its workspace removed', close_k)
+    same('the monitors changed', lambda: ev(UI_JS_KEEP + "._key = 'changed'"), miss='config')
+    ev(UI_JS_KEEP + '.drop()')
+    time.sleep(1.5)
+    check(ev(UI_JS_KEEP + '.kept') == 0 and ev(VIEWS_JS) == [0, 0, 0],
+          'ui js: dropped, nothing kept: %s' % ev(VIEWS_JS))
 
 
 def ui_js_checks():
     """mutter-rt's changes to the shell's JS: on, each one off when the
-    shell's code differs, and the deferred teardown of the overview."""
+    shell's code differs, the deferred teardown of the overview and its
+    views kept between openings."""
     if not UI_JS:
         return
     patches = ev('%s?.stateObj?.patches ?? null' % UI_JS_EXT)
+    if patches:
+        keep_checks(patches)
+    # the teardown on its own (the closing's views not kept)
+    ev('(() => { const k = %s; if (k) { k.active = false; k.drop(); } return true; })()'
+       % UI_JS_KEEP)
+    time.sleep(1.5)
     if os.environ.get('MUTTER_RT_UI_DEFER_OVERVIEW_TEARDOWN') == '0':
         check(patches and patches.get('deferOverviewTeardown') == 'off (env)',
               'ui js: the deferred overview teardown off by its switch: %s' % patches)
@@ -723,7 +832,8 @@ def ui_js_checks():
         return ev("(() => { const e = %s.stateObj; e.disable();"
                   " const L = Object.getPrototypeOf(Main.layoutManager);"
                   " global._rtOrigHide ??= L.hideOverview; L.hideOverview = %s;"
-                  " e.enable(); return e.patches.deferOverviewTeardown; })()" % (UI_JS_EXT, fn))
+                  " e.enable(); const k = e.patch('keepOverviewViews'); if (k) k.active = false;"
+                  " return e.patches.deferOverviewTeardown; })()" % (UI_JS_EXT, fn))
 
     def open_close(what):
         ev('Main.overview.show()')
@@ -752,6 +862,7 @@ def ui_js_checks():
     check(v == [0, 0, -1], 'ui js: the overview works as in stock with the patch skipped: %s' % v)
     r = with_hide('global._rtOrigHide')
     check(r == 'on', 'ui js: installed again with the original code: %s' % r)
+    ev('(() => { const k = %s; if (k) k.active = true; return true; })()' % UI_JS_KEEP)
 
 
 # ---- KMS outputs (--kms): vkms hot plug, the core's DisplayConfig ----
