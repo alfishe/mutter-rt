@@ -17,6 +17,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as OverviewControls from 'resource:///org/gnome/shell/ui/overviewControls.js';
 import * as WindowPreview from 'resource:///org/gnome/shell/ui/windowPreview.js';
 import * as Workspace from 'resource:///org/gnome/shell/ui/workspace.js';
+import * as WorkspaceThumbnail from 'resource:///org/gnome/shell/ui/workspaceThumbnail.js';
 import * as WorkspacesView from 'resource:///org/gnome/shell/ui/workspacesView.js';
 
 // null when every [owner, name, arity, patterns] holds (the function is
@@ -371,10 +372,7 @@ class KeepOverviewViews {
         display._primaryIndex = Main.layoutManager.primaryIndex;
         display._workspacesViews = views;
         views[display._primaryIndex].visible = display._primaryVisible;
-        const stack = {};
-        global.get_window_actors().forEach((a, i) => {
-            stack[a.meta_window.get_stable_sequence()] = i;
-        });
+        const stack = stackIndices();
         for (const view of views) {
             view.syncStacking(stack);
             for (const ws of KeepOverviewViews.workspaces(view)) {
@@ -391,9 +389,235 @@ class KeepOverviewViews {
     }
 }
 
+// the stacking as the overview's windows-restacked has it
+function stackIndices() {
+    const stack = {};
+    global.get_window_actors().forEach((a, i) => {
+        stack[a.meta_window.get_stable_sequence()] = i;
+    });
+    return stack;
+}
+
+// Every ThumbnailsBox (the workspace thumbnails: the controls' and each
+// secondary monitor's) destroyed its thumbnails on the overview's 'hidden'
+// (1.5-3.6 ms at 4K, in the closing's last tick) and built them on
+// 'showing' (6.6-8.8 ms before the opening's first frame). On 'hidden' the
+// thumbnails are kept instead: out of the box's list (as destroyed for the
+// box), its workspace signals disconnected as stock does; each thumbnail
+// follows its windows on its own. On 'showing' the box takes them back when
+// they are what a build would make: the same monitor and porthole, a
+// thumbnail per workspace in order, each at rest (NORMAL), with a clone for
+// exactly the windows a new one would take; the rest of _createThumbnails
+// runs as stock, its addThumbnails taking the kept thumbnails the way it
+// adds new ones on the first fill; then the stacking is synced. Anything
+// else: they are destroyed and built anew. A change of monitors destroys
+// them at once.
+class KeepThumbnails {
+    static env = 'MUTTER_RT_UI_KEEP_THUMBNAILS';
+
+    constructor() {
+        this._boxes = new Set();
+        this._inHidden = false;
+        // false: destroyed on 'hidden' as stock (tests)
+        this.active = true;
+        this.reuses = 0;
+        // fills that built anew though thumbnails were kept, by why
+        this.misses = {};
+    }
+
+    expected() {
+        const box = WorkspaceThumbnail.ThumbnailsBox.prototype;
+        const thumbnail = WorkspaceThumbnail.WorkspaceThumbnail.prototype;
+        return [
+            // 'hidden' destroys the thumbnails, 'showing' builds them
+            [box, '_init', 2, [/'showing',\s*\(\)\s*=>\s*this\._createThumbnails\(\)/,
+                /'hidden',\s*\(\)\s*=>\s*this\._destroyThumbnails\(\)/]],
+            [Object.getPrototypeOf(Main.overview), '_changeShownState', 1, [/\bthis\.emit\(/]],
+            [box, '_createThumbnails', 0, [/\bthis\._thumbnails\.length\s*>\s*0\)\s*return/,
+                /\bthis\.addThumbnails\(0,\s*workspaceManager\.n_workspaces\)/]],
+            [box, '_destroyThumbnails', 0, [/\b_transientSignalHolder\.destroy\(\)/,
+                /\bdelete this\._transientSignalHolder\b/, /\b_thumbnails\s*=\s*\[\]/]],
+            // the first fill, which _addKept does with the kept thumbnails
+            [box, 'addThumbnails', 2, [/\bnew WorkspaceThumbnail\(/, /\.setPorthole\(/,
+                /\b_thumbnails\.push\(/, /\bthumbnail\.state\s*=\s*ThumbnailState\.NORMAL/,
+                /\b_stateCounts\[thumbnail\.state\]\+\+/, /\b_queueUpdateStates\(\)/,
+                /\bset_child_above_sibling\(this\._indicator,\s*null\)/, /\b_spliceIndex\s*=\s*-1/]],
+            [box, '_queueUpdateStates', 0, []],
+            [box, '_syncStacking', 2, []],
+            // which windows a thumbnail takes
+            [thumbnail, '_init', 2, [/\blocated_on_workspace\(/, /\b_isMyWindow\(/,
+                /\b_isOverviewWindow\(/]],
+            [thumbnail, '_isMyWindow', 1, []],
+            [thumbnail, '_isOverviewWindow', 1, []],
+            [thumbnail, 'setPorthole', 4, []],
+        ];
+    }
+
+    check() {
+        if (typeof Main.overview.emit !== 'function')
+            return 'no Main.overview.emit';
+        if (WorkspaceThumbnail.ThumbnailState?.NORMAL === undefined)
+            return 'no ThumbnailState.NORMAL';
+        return mismatch(this.expected());
+    }
+
+    get kept() {
+        return [...this._boxes].reduce((n, box) => n + box._rtKeptThumbnails.thumbnails.length, 0);
+    }
+
+    enable() {
+        const patch = this;
+        const box = WorkspaceThumbnail.ThumbnailsBox.prototype;
+        this._createThumbnails = box._createThumbnails;
+        this._destroyThumbnails = box._destroyThumbnails;
+
+        const destroy = this._destroyThumbnails;
+        box._destroyThumbnails = function () {
+            if (patch._inHidden && patch.active && this._thumbnails.length > 0 &&
+                !this._rtKeptThumbnails) {
+                patch._keep(this);
+                return undefined;
+            }
+            return destroy.call(this);
+        };
+
+        const create = this._createThumbnails;
+        box._createThumbnails = function () {
+            const kept = this._thumbnails.length === 0 ? patch._take(this) : null;
+            if (!kept)
+                return create.call(this);
+            this.addThumbnails = (start, count) => patch._addKept(this, kept, start, count);
+            try {
+                return create.call(this);
+            } finally {
+                delete this.addThumbnails;
+                this._syncStacking(Main.overview, stackIndices());
+                patch.reuses++;
+            }
+        };
+
+        // the overview's own emit: 'hidden' runs the boxes' teardowns
+        const emit = Main.overview.emit;
+        this._ownEmit = Object.hasOwn(Main.overview, 'emit') ? emit : null;
+        Main.overview.emit = function (name, ...args) {
+            if (name !== 'hidden')
+                return emit.call(this, name, ...args);
+            patch._inHidden = true;
+            try {
+                return emit.call(this, name, ...args);
+            } finally {
+                patch._inHidden = false;
+            }
+        };
+        Main.layoutManager.connectObject('monitors-changed', () => this.drop(), this);
+    }
+
+    disable() {
+        Main.layoutManager.disconnectObject(this);
+        if (this._ownEmit)
+            Main.overview.emit = this._ownEmit;
+        else
+            delete Main.overview.emit;
+        const box = WorkspaceThumbnail.ThumbnailsBox.prototype;
+        box._createThumbnails = this._createThumbnails;
+        box._destroyThumbnails = this._destroyThumbnails;
+        this.drop();
+    }
+
+    _key(box) {
+        const p = box._porthole;
+        return JSON.stringify([box._monitorIndex, p && [p.x, p.y, p.width, p.height]]);
+    }
+
+    // as _destroyThumbnails, but the thumbnails kept
+    _keep(box) {
+        box._transientSignalHolder.destroy();
+        delete box._transientSignalHolder;
+        box._rtKeptThumbnails = {thumbnails: box._thumbnails, key: this._key(box)};
+        box._thumbnails = [];
+        this._boxes.add(box);
+        box.connectObject('destroy', () => this._boxes.delete(box), this);
+    }
+
+    // destroys every kept thumbnail
+    drop() {
+        for (const box of this._boxes) {
+            box.disconnectObject(this);
+            const {thumbnails} = box._rtKeptThumbnails;
+            delete box._rtKeptThumbnails;
+            for (const thumbnail of thumbnails)
+                thumbnail.destroy();
+        }
+        this._boxes.clear();
+    }
+
+    // BOX's kept thumbnails when a build would make them, else null (and
+    // they are destroyed)
+    _take(box) {
+        const kept = box._rtKeptThumbnails;
+        if (!kept)
+            return null;
+        delete box._rtKeptThumbnails;
+        box.disconnectObject(this);
+        this._boxes.delete(box);
+        let why;
+        try {
+            why = this._differs(box, kept);
+        } catch (e) {
+            why = `${e}`;
+        }
+        if (!why)
+            return kept.thumbnails;
+        this.misses[why] = (this.misses[why] ?? 0) + 1;
+        for (const thumbnail of kept.thumbnails)
+            thumbnail.destroy();
+        return null;
+    }
+
+    _differs(box, kept) {
+        if (this._key(box) !== kept.key)
+            return 'config';
+        const manager = global.workspace_manager;
+        const {thumbnails} = kept;
+        if (thumbnails.length !== manager.n_workspaces)
+            return 'workspaces';
+        const actors = global.get_window_actors();
+        for (let i = 0; i < thumbnails.length; i++) {
+            const t = thumbnails[i];
+            if (!(t instanceof WorkspaceThumbnail.WorkspaceThumbnail) || t.get_parent() !== box ||
+                t._removed || t.state !== WorkspaceThumbnail.ThumbnailState.NORMAL ||
+                t.metaWorkspace !== manager.get_workspace_by_index(i))
+                return 'workspaces';
+            const want = actors.filter(a => a.meta_window.located_on_workspace(t.metaWorkspace) &&
+                t._isMyWindow(a) && t._isOverviewWindow(a)).map(a => a.meta_window);
+            const have = t._windows.map(c => c.metaWindow);
+            if (have.length !== want.length || new Set(have).size !== have.length ||
+                want.some(w => !have.includes(w)))
+                return 'windows';
+        }
+        return null;
+    }
+
+    // addThumbnails' first fill, with the kept thumbnails for new ones
+    _addKept(box, kept, start, count) {
+        const p = box._porthole;
+        for (let k = start; k < start + count; k++) {
+            const thumbnail = kept[k];
+            thumbnail.setPorthole(p.x, p.y, p.width, p.height);
+            box._thumbnails.push(thumbnail);
+            thumbnail.state = WorkspaceThumbnail.ThumbnailState.NORMAL;
+            box._stateCounts[thumbnail.state]++;
+        }
+        box._queueUpdateStates();
+        box.set_child_above_sibling(box._indicator, null);
+        box._spliceIndex = -1;
+    }
+}
+
 const PATCHES = {
     deferOverviewTeardown: DeferOverviewTeardown,
     keepOverviewViews: KeepOverviewViews,
+    keepThumbnails: KeepThumbnails,
 };
 
 export default class MutterRtUiExtension extends Extension {

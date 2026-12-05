@@ -667,6 +667,27 @@ VIEWS_JS = ("(() => { const wd = Main.overview._overview.controls._workspacesDis
             " const p = %s?.stateObj?.patch?.('deferOverviewTeardown');"
             " return [wd._workspacesViews.length, sec, p ? p.pending : -1]; })()" % UI_JS_EXT)
 UI_JS_KEEP = "%s.stateObj.patch('keepOverviewViews')" % UI_JS_EXT
+UI_JS_THUMBS = "%s.stateObj.patch('keepThumbnails')" % UI_JS_EXT
+# the open overview's workspace thumbnails: per box (the controls', each
+# secondary monitor's) its monitor, visibility, children, per thumbnail its
+# workspace, state, slide, collapse, opacity, scale, visibility, allocation
+# and window clones (in stacking order, with their allocations); no
+# allocations in a hidden box (one never shown has none)
+THUMBS_SHOWN_JS = (
+    "(() => { const wd = Main.overview._overview.controls._workspacesDisplay;"
+    " const al = a => { const b = a.get_allocation_box();"
+    " return [b.x1, b.y1, b.x2, b.y2].map(Math.round); };"
+    " const boxes = [Main.overview._overview.controls._thumbnailsBox,"
+    " ...wd._workspacesViews.filter(v => v._thumbnails).map(v => v._thumbnails)];"
+    " return boxes.map(b => { const at = a => b.visible ? al(a) : null;"
+    " return [b._monitorIndex, b.visible, b.should_show,"
+    " b.get_children().length, b._thumbnails.map(t => [t.metaWorkspace.index(), t.state,"
+    " t.slide_position, t.collapse_fraction, t.opacity, Math.round(t.scale_x * 100), t.visible,"
+    " at(t), t._windows.map(c => [c.metaWindow.title, at(c)])])]; }); })()")
+# reuses and misses of the kept views and thumbnails
+KEEP_COUNTS_JS = ("(() => { const k = %s, t = %s;"
+                  " return [k ? [k.reuses, k.misses] : null, t ? [t.reuses, t.misses] : null]; })()"
+                  % (UI_JS_KEEP, UI_JS_THUMBS))
 # what the open overview's views show: per view its class, visibility and
 # parent, per workspace its index, monitor and frozen layout, per preview
 # (in stacking order) its window, overlay, visibility, opacity, windows
@@ -701,8 +722,14 @@ def keep_checks(patches):
           'ui js: the overview\'s views kept between openings: %s' % patches.get('keepOverviewViews'))
     if patches.get('keepOverviewViews') != 'on':
         return
-    log('  ui js: openings with the kept views: %s, built anew: %s' %
-        (ev(UI_JS_KEEP + '.reuses'), ev(UI_JS_KEEP + '.misses')))
+    thumbs = patches.get('keepThumbnails') == 'on'
+    if os.environ.get('MUTTER_RT_UI_KEEP_THUMBNAILS') == '0':
+        check(patches.get('keepThumbnails') == 'off (env)',
+              'ui js: the kept thumbnails off by their switch: %s' % patches)
+    else:
+        check(thumbs, 'ui js: the workspace thumbnails kept between openings: %s' %
+              patches.get('keepThumbnails'))
+    log('  ui js: openings with the kept views and thumbnails, built anew: %s' % ev(KEEP_COUNTS_JS))
     kept = ev(UI_JS_KEEP + '.kept')
     v = ev(VIEWS_JS)
     monitors = ev('Main.layoutManager.monitors.length')
@@ -714,60 +741,113 @@ def keep_checks(patches):
         if not converge('overview open (%s)' % what, 10, lambda c, u: u['overview']):
             return None
         time.sleep(1.2)
-        r = ev(VIEWS_SHOWN_JS)
+        r = [ev(VIEWS_SHOWN_JS), ev(THUMBS_SHOWN_JS)]
         ev('Main.overview.hide()')
         converge('overview closed (%s)' % what, 10, lambda c, u: not u['overview'])
         time.sleep(1.5)
         return r
 
-    def same(what, change=None, miss=None):
+    # MISS: why the opening builds new views; THUMBS: the boxes taking
+    # their kept thumbnails, and building anew though some were kept
+    def same(what, change=None, miss=None, thumbs_took=None, thumbs_missed=0):
         if change:
             change()
             time.sleep(1)
-        before = [ev(UI_JS_KEEP + '.reuses'), ev(UI_JS_KEEP + '.misses')]
+        before = ev(KEEP_COUNTS_JS)
         a = shown(what)
-        after = [ev(UI_JS_KEEP + '.reuses'), ev(UI_JS_KEEP + '.misses')]
-        ev(UI_JS_KEEP + '.drop()')
+        after = ev(KEEP_COUNTS_JS)
+        ev('(() => { %s?.drop(); %s.drop(); return true; })()' % (UI_JS_THUMBS, UI_JS_KEEP))
         time.sleep(1.5)
         b = shown(what + ', built anew')
+        (r0, m0), (r1, m1) = before[0], after[0]
         if miss:
-            took = after[0] == before[0] and after[1].get(miss, 0) == before[1].get(miss, 0) + 1
+            took = r1 == r0 and m1.get(miss, 0) == m0.get(miss, 0) + 1
         else:
-            took = after[0] == before[0] + 1 and after[1] == before[1]
+            took = r1 == r0 + 1 and m1 == m0
         check(took, 'ui js: %s: the opening %s the kept views (reuses, misses: %s -> %s)' %
-              (what, 'built anew instead of' if miss else 'took', before, after))
-        check(a and a == b, 'ui js: %s: the kept views show what new ones show%s' %
-              (what, '' if a == b else ': %s / %s' % (a, b)))
-        if a != b:
-            log('  kept: %s' % a)
-            log('  new:  %s' % b)
+              (what, 'built anew instead of' if miss else 'took', before[0], after[0]))
+        if thumbs:
+            (r0, m0), (r1, m1) = before[1], after[1]
+            want = monitors if thumbs_took is None else thumbs_took
+            check(r1 - r0 == want and sum(m1.values()) - sum(m0.values()) == thumbs_missed,
+                  'ui js: %s: %d boxes took their kept thumbnails, %d built anew '
+                  '(reuses, misses: %s -> %s)' % (what, want, thumbs_missed, before[1], after[1]))
+        for i, part in enumerate(('views', 'thumbnails')):
+            x, y = a and a[i], b and b[i]
+            check(x and x == y, 'ui js: %s: the kept %s show what new ones show%s' %
+                  (what, part, '' if x == y else ': %s / %s' % (x, y)))
+            if x != y:
+                log('  kept: %s' % x)
+                log('  new:  %s' % y)
 
     same('as closed')
-    same('another window raised', lambda: ev(
-        "(() => { const ws = global.display.sort_windows_by_stacking("
-        "global.workspace_manager.get_active_workspace().list_windows()"
-        ".filter(w => w.window_type === 0 && !w.minimized));"
-        " ws[0]?.activate(global.get_current_time()); return ws.length; })()"))
-    k = app('K', 120)
+    k = app('K', 300)
     same('a new window', lambda: converge(
         'window K in the shell', 10, lambda c, u: any(w['title'] == 'K' for w in u['W'])))
+    # a workspace more: the thumbnails are built anew; from here the
+    # controls' thumbnails are shown (three workspaces)
+    same('a window on another workspace', lambda: call(
+        'K', 'w.change_workspace_by_index(global.workspace_manager.n_workspaces - 1, false)'),
+        thumbs_took=0, thumbs_missed=monitors)
+    if thumbs:
+        ev('Main.overview.show()')
+        converge('overview open (thumbnails shown)', 10, lambda c, u: u['overview'])
+        time.sleep(1.2)
+        t = ev(THUMBS_SHOWN_JS)
+        ev('Main.overview.hide()')
+        converge('overview closed (thumbnails shown)', 10, lambda c, u: not u['overview'])
+        time.sleep(1.5)
+        check(t and t[0][1] and len(t[0][4]) == 3,
+              'ui js: the controls\' thumbnails shown, three workspaces: %s' % (t and t[0][:4]))
+    # the bottom window of the active workspace on the primary monitor
+    # raised (the stacking
+    # changed while the overview was closed)
+    TOP_JS = ("global.display.sort_windows_by_stacking("
+              "global.workspace_manager.get_active_workspace().list_windows()"
+              ".filter(w => w.window_type === 0 && !w.minimized &&"
+              " w.get_monitor() === Main.layoutManager.primaryIndex)).map(w => w.title)")
+
+    def raise_bottom():
+        before = ev(TOP_JS)
+        ev("(() => { const w = global.display.list_all_windows().find(x => x.title === %s);"
+           " w.raise(); w.focus(global.get_current_time()); return true; })()" % json.dumps(before[0]))
+        r = converge('the bottom window raised', 5,
+                     lambda c, u: (ev(TOP_JS) or [None])[-1] == before[0])
+        check(r and len(before) > 1, 'ui js: the bottom window raised: %s -> %s' % (before, ev(TOP_JS)))
+    same('another window raised', raise_bottom)
     same('a window moved and resized',
          lambda: call('K', 'w.move_resize_frame(true, 200, 150, 900, 600)'))
     same('a window minimized', lambda: call('K', 'w.minimize()'))
-    same('a window on another workspace', lambda: call(
-        'K', 'w.unminimize(); w.change_workspace_by_index('
-        'global.workspace_manager.n_workspaces - 1, false)'))
+    same('a window unminimized', lambda: call('K', 'w.unminimize()'))
+    k2 = app('K2', 300)
+    same('a new window on a shown thumbnail', lambda: converge(
+        'window K2 in the shell', 10, lambda c, u: any(w['title'] == 'K2' for w in u['W'])))
 
-    def close_k():
-        k.terminate()
-        k.wait()
-        converge('window K gone', 10, lambda c, u: not any(w['title'] == 'K' for w in u['W']))
-    same('a window closed, its workspace removed', close_k)
-    same('the monitors changed', lambda: ev(UI_JS_KEEP + "._key = 'changed'"), miss='config')
-    ev(UI_JS_KEEP + '.drop()')
+    def close(p, title, removed):
+        n = ev('global.workspace_manager.n_workspaces')
+        p.terminate()
+        p.wait()
+        converge('window %s gone' % title, 10,
+                 lambda c, u: not any(w['title'] == title for w in u['W']))
+        if removed:
+            converge('its workspace removed', 10,
+                     lambda c, u: ev('global.workspace_manager.n_workspaces') == n - 1)
+    same('a window closed', lambda: close(k2, 'K2', False))
+    same('a window closed, its workspace removed', lambda: close(k, 'K', True),
+         thumbs_took=0, thumbs_missed=monitors)
+    # the views built anew: the new secondary displays' boxes have nothing
+    # kept, the controls' box takes its thumbnails; then the same for the
+    # thumbnails
+    same('the monitors changed', lambda: ev(UI_JS_KEEP + "._key = 'changed'"), miss='config',
+         thumbs_took=1)
+    if thumbs:
+        same('the thumbnails\' monitor changed', lambda: ev(
+            "(() => { for (const b of %s._boxes) b._rtKeptThumbnails.key = 'changed'; return true; })()"
+            % UI_JS_THUMBS), thumbs_took=0, thumbs_missed=monitors)
+    ev('(() => { %s?.drop(); %s.drop(); return true; })()' % (UI_JS_THUMBS, UI_JS_KEEP))
     time.sleep(1.5)
-    check(ev(UI_JS_KEEP + '.kept') == 0 and ev(VIEWS_JS) == [0, 0, 0],
-          'ui js: dropped, nothing kept: %s' % ev(VIEWS_JS))
+    check(ev(UI_JS_KEEP + '.kept') == 0 and ev('%s?.kept ?? 0' % UI_JS_THUMBS) == 0 and
+          ev(VIEWS_JS) == [0, 0, 0], 'ui js: dropped, nothing kept: %s' % ev(VIEWS_JS))
 
 
 def ui_js_checks():
