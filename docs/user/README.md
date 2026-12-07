@@ -120,7 +120,7 @@ reaches it through `session-shell.sh`). Unset means the default.
 
 | Variable | Default | |
 |---|---|---|
-| `MUTTER_RT_UI_LONE_OVERRUN=0` | on | Off: a lone UI frame over the budget raises the UI's render time estimate, as in stock. |
+| `MUTTER_RT_UI_LONE_OVERRUN=1` | off | On: a lone UI frame over the budget leaves the UI's render time estimate as it was (lower latency, more frames shown twice). |
 | `MUTTER_RT_TIMELINE_FIRST_STEP=0` | on | Off: a UI animation's first step follows the clock, as in stock (the frame that builds the overview jumps it). |
 | `MUTTER_RT_FBO_POOL=0` | on | Off: every offscreen gets a new FBO, as in stock. |
 | `MUTTER_RT_TEXTURE_POOL=0` | on | Off: every texture gets a new GL texture, as in stock. |
@@ -128,6 +128,7 @@ reaches it through `session-shell.sh`). Unset means the default.
 | `MUTTER_RT_UI_DEFER_OVERVIEW_TEARDOWN=0` | on | Off: the overview's views are destroyed in the closing's last frame, as in stock (and none are kept). |
 | `MUTTER_RT_UI_KEEP_OVERVIEW_VIEWS=0` | on | Off: every opening of the overview builds its views anew, as in stock. |
 | `MUTTER_RT_UI_KEEP_THUMBNAILS=0` | on | Off: the workspace thumbnails are built at every opening and destroyed at every closing, as in stock. |
+| `MUTTER_RT_UI_DEFER_HIDE_DONE=0` | on | Off: the overview's closing ends (hides the overview, emits `hidden`) in the frame that completes its animation, as in stock. |
 
 mutter-rt's changes to the shell's JS are an extension, `mutter-rt-ui@mutter-rt`,
 loaded only into the UI process: `session-shell.sh` gives the UI a data

@@ -507,8 +507,9 @@ ui_pipeline_allowed (float refresh_rate)
  * rest 4-6 ms): with clutter's estimate (the longest update of the last
  * second) every frame after it started right after the core took the one
  * before and waited about 10 ms for the core. A lone frame over the budget
- * now leaves the estimate as it was (clutter-frame-clock-estimate.h).
- * MUTTER_RT_UI_LONE_OVERRUN=0: it counts, as in stock (A/B).
+ * may leave the estimate as it was (clutter-frame-clock-estimate.h): off by
+ * default, it cost frames shown twice on the real pipeline for ~1.5 ms of
+ * latency. MUTTER_RT_UI_LONE_OVERRUN=1: on (A/B).
  */
 static gboolean
 ui_skip_lone_overruns (void)
@@ -516,7 +517,7 @@ ui_skip_lone_overruns (void)
   static int skip = -1;
 
   if (skip < 0)
-    skip = g_strcmp0 (g_getenv ("MUTTER_RT_UI_LONE_OVERRUN"), "0") != 0;
+    skip = g_strcmp0 (g_getenv ("MUTTER_RT_UI_LONE_OVERRUN"), "1") == 0;
   return skip;
 }
 

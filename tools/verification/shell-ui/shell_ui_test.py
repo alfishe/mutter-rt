@@ -850,15 +850,99 @@ def keep_checks(patches):
           ev(VIEWS_JS) == [0, 0, 0], 'ui js: dropped, nothing kept: %s' % ev(VIEWS_JS))
 
 
+UI_JS_HIDE_DONE = "%s.stateObj.patch('deferHideDone')" % UI_JS_EXT
+
+
+def hide_done_checks(patches):
+    """The closing's end (Overview._hideDone) run after the closing's last
+    frame is painted: the overview closed after it, 'hidden' emitted, a
+    show() while it is pending opens the overview again as stock does; left
+    out when the shell's _hideDone differs."""
+    if os.environ.get('MUTTER_RT_UI_DEFER_HIDE_DONE') == '0':
+        check(patches.get('deferHideDone') == 'off (env)',
+              'ui js: the deferred closing end off by its switch: %s' % patches)
+        return
+    check(patches.get('deferHideDone') == 'on',
+          'ui js: the closing\'s end deferred past its last frame: %s' % patches.get('deferHideDone'))
+    if patches.get('deferHideDone') != 'on':
+        return
+    runs = lambda: ev('(() => { const r = %s.runs; return (r.idle ?? 0) + (r.timeout ?? 0); })()'
+                      % UI_JS_HIDE_DONE)
+    # a closing: 'hidden' emitted once, after the animation's last frame
+    # was painted (from the deferred run), the overview closed for the shell
+    before = runs()
+    ev("(() => { global._rtHidden = []; const o = Main.overview;"
+       " const id = o.connect('hidden', () => { o.disconnect(id);"
+       " global._rtHidden.push([%s.pending, o._animationInProgress]); });"
+       " o.show(); return true; })()" % UI_JS_HIDE_DONE)
+    converge('overview open (deferred end)', 10, lambda c, u: u['overview'])
+    time.sleep(1)
+    ev('Main.overview.hide()')
+    converge('overview closed (deferred end)', 10, lambda c, u: not u['overview'])
+    time.sleep(0.5)
+    after = runs()
+    hidden = ev('global._rtHidden')
+    state = ev('[Main.overview.visible, Main.overview._shown, Main.overview._animationInProgress,'
+               ' %s.pending]' % UI_JS_HIDE_DONE)
+    check(before is not None and after == before + 1 and hidden == [[False, False]] and
+          state == [False, False, False, False],
+          'ui js: the closing\'s end ran once after its last frame: runs %s -> %s, hidden %s,'
+          ' [visible, shown, animating, pending] %s' % (before, after, hidden, state))
+    # show() while the end is pending: the overview opens again
+    ev("(() => { global._rtPendingShow = null; const p = %s; const o = Main.overview;"
+       " const id = GLib.timeout_add(GLib.PRIORITY_HIGH, 1, () => {"
+       " if (!p.pending) return GLib.SOURCE_CONTINUE;"
+       " global._rtPendingShow = o._animationInProgress; o.show(); return GLib.SOURCE_REMOVE; });"
+       " global._rtPendingId = id; return true; })()" % UI_JS_HIDE_DONE)
+    ev('Main.overview.show()')
+    converge('overview open (show while the end is pending)', 10, lambda c, u: u['overview'])
+    time.sleep(1)
+    ev('Main.overview.hide()')
+    ok = converge('overview reopened (show while the end is pending)', 10,
+                  lambda c, u: u['overview'] and ev('global._rtPendingShow') is not None)
+    time.sleep(1)
+    state = ev('[Main.overview.visible, Main.overview._shown, global._rtPendingShow]')
+    check(ok and state == [True, True, True],
+          'ui js: a show() while the closing\'s end is pending opens the overview again:'
+          ' [visible, shown, animating at the show] %s' % state)
+    ev('Main.overview.hide()')
+    converge('overview closed (after the pending show)', 10, lambda c, u: not u['overview'])
+    time.sleep(1)
+    # the shell's _hideDone changed: other arguments or without the steps
+    # leave the change out and the overview working; the original installs
+    # it again
+    def with_done(fn):
+        return ev("(() => { const e = %s.stateObj; e.disable();"
+                  " const O = Object.getPrototypeOf(Main.overview);"
+                  " global._rtOrigDone ??= O._hideDone; O._hideDone = %s;"
+                  " e.enable(); const k = e.patch('keepOverviewViews'); if (k) k.active = false;"
+                  " return e.patches.deferHideDone; })()" % (UI_JS_EXT, fn))
+    r = with_done('function (x) { return global._rtOrigDone.call(this); }')
+    check(r and r.startswith('skipped: _hideDone: takes 1 arguments'),
+          'ui js: closing end not deferred when _hideDone takes other arguments: %s' % r)
+    r = with_done('function () { return global._rtOrigDone.call(this); }')
+    check(r and r.startswith('skipped: _hideDone: no '),
+          'ui js: closing end not deferred when _hideDone lost its steps: %s' % r)
+    ev('Main.overview.show()')
+    converge('overview open (closing end not deferred)', 10, lambda c, u: u['overview'])
+    time.sleep(1)
+    ev('Main.overview.hide()')
+    converge('overview closed (closing end not deferred)', 10, lambda c, u: not u['overview'])
+    r = with_done('global._rtOrigDone')
+    check(r == 'on', 'ui js: closing end deferred again with the original code: %s' % r)
+    ev('(() => { const k = %s; if (k) k.active = true; return true; })()' % UI_JS_KEEP)
+
+
 def ui_js_checks():
     """mutter-rt's changes to the shell's JS: on, each one off when the
     shell's code differs, the deferred teardown of the overview and its
-    views kept between openings."""
+    views kept between openings, the closing's end after its last frame."""
     if not UI_JS:
         return
     patches = ev('%s?.stateObj?.patches ?? null' % UI_JS_EXT)
     if patches:
         keep_checks(patches)
+        hide_done_checks(patches)
     # the teardown on its own (the closing's views not kept)
     ev('(() => { const k = %s; if (k) { k.active = false; k.drop(); } return true; })()'
        % UI_JS_KEEP)

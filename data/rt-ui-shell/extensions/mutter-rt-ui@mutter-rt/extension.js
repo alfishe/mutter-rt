@@ -14,6 +14,7 @@ import GLib from 'gi://GLib';
 
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as Overview from 'resource:///org/gnome/shell/ui/overview.js';
 import * as OverviewControls from 'resource:///org/gnome/shell/ui/overviewControls.js';
 import * as WindowPreview from 'resource:///org/gnome/shell/ui/windowPreview.js';
 import * as Workspace from 'resource:///org/gnome/shell/ui/workspace.js';
@@ -614,7 +615,110 @@ class KeepThumbnails {
     }
 }
 
+// The closing's end ran in the tick that completes its animation: the
+// timeline's onStopped calls Overview._hideDone, which hides the overview's
+// group (LayoutManager.hideOverview), emits 'hidden' and drops the panel's
+// overview style: 5-7 ms of JS at 4K, then that frame repaints both of the
+// UI's layers (the desktop back under the windows, 4-8 ms), 10-16 ms in one
+// frame against about 3, and it reached the core a refresh late (mutter-rt
+// on the real unreal-rdp pipeline, 4K, 60 Hz: in about every other closing,
+// the closing's last frame shown twice). _hideDone now runs after the
+// stage's next paint, from a default-priority idle (before the next frame's
+// dispatch, in the time between frames; 100 ms at the latest), so the next
+// frame only paints. That paint shows the animation's end, where the
+// overview's windows are where the windows are: the frame stock never
+// showed. Meanwhile the overview is still animating as far as the shell is
+// concerned (_animationInProgress): show() and hide() behave as they do
+// during the animation, and _hideDone handles a show() as stock does.
+class DeferHideDone {
+    static env = 'MUTTER_RT_UI_DEFER_HIDE_DONE';
+
+    constructor() {
+        this._paintId = 0;
+        this._idleId = 0;
+        this._timeoutId = 0;
+        this._pending = null;
+        // _hideDone runs, by what ran them: idle, timeout, disable
+        this.runs = {};
+    }
+
+    expected() {
+        const proto = Overview.Overview.prototype;
+        return [
+            // the closing's end: hides the overview and emits 'hidden'
+            [proto, '_hideDone', 0,
+                [/\bhideOverview\(\)/, /\b_changeShownState\(/, /\b_animationInProgress\s*=\s*false/]],
+            // called through the instance at the animation's end (so the
+            // prototype's is the one called)
+            [proto, '_animateNotVisible', 0, [/\bthis\._hideDone\(\)/]],
+        ];
+    }
+
+    check() {
+        if (!(Main.overview instanceof Overview.Overview))
+            return 'Main.overview is no Overview';
+        return mismatch(this.expected());
+    }
+
+    enable() {
+        const patch = this;
+        const proto = Overview.Overview.prototype;
+        this._hideDone = proto._hideDone;
+        proto._hideDone = function () {
+            if (patch._pending)
+                patch.run('again');
+            patch._pending = () => patch._hideDone.call(this);
+            patch._schedule();
+        };
+    }
+
+    disable() {
+        this.run('disable');
+        Overview.Overview.prototype._hideDone = this._hideDone;
+    }
+
+    get pending() {
+        return this._pending !== null;
+    }
+
+    _schedule() {
+        this._paintId = global.stage.connect('after-paint', () => {
+            global.stage.disconnect(this._paintId);
+            this._paintId = 0;
+            this._idleId = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+                this._idleId = 0;
+                this.run('idle');
+                return GLib.SOURCE_REMOVE;
+            });
+        });
+        this._timeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 100, () => {
+            this._timeoutId = 0;
+            this.run('timeout');
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    run(by) {
+        if (this._paintId) {
+            global.stage.disconnect(this._paintId);
+            this._paintId = 0;
+        }
+        for (const id of [this._idleId, this._timeoutId]) {
+            if (id)
+                GLib.source_remove(id);
+        }
+        this._idleId = this._timeoutId = 0;
+        const pending = this._pending;
+        this._pending = null;
+        if (!pending)
+            return;
+        this.runs[by] = (this.runs[by] ?? 0) + 1;
+        pending();
+    }
+}
+
 const PATCHES = {
+    deferHideDone: DeferHideDone,
     deferOverviewTeardown: DeferOverviewTeardown,
     keepOverviewViews: KeepOverviewViews,
     keepThumbnails: KeepThumbnails,
