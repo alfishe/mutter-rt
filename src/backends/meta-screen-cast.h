@@ -63,6 +63,7 @@ CoglDmaBufHandle * meta_screen_cast_create_dma_buf_handle (MetaScreenCast  *scre
                                                            CoglPixelFormat  format,
                                                            uint64_t         modifier,
                                                            int              width,
-                                                           int              height);
+                                                           int              height,
+                                                           CoglDmaBufFlags  flags);
 
 MetaScreenCast * meta_screen_cast_new (MetaBackend *backend);

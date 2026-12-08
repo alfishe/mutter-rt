@@ -669,7 +669,10 @@ ensure_wallpaper_texture (MetaBackground *self,
       self->wallpaper_texture = meta_create_texture (width, height,
                                                      COGL_TEXTURE_COMPONENTS_RGBA,
                                                      META_TEXTURE_FLAGS_NONE);
-      offscreen = cogl_offscreen_new_with_texture (self->wallpaper_texture);
+      /* mutter-rt: drawn to without clipping: no depth and stencil
+       * buffer (4 bytes a pixel) */
+      offscreen =
+        cogl_offscreen_new_with_texture_no_depth_stencil (self->wallpaper_texture);
       fbo = COGL_FRAMEBUFFER (offscreen);
 
       if (!cogl_framebuffer_allocate (fbo, &catch_error))
@@ -825,7 +828,10 @@ meta_background_get_texture (MetaBackground       *self,
                                                   texture_height,
                                                   COGL_TEXTURE_COMPONENTS_RGBA,
                                                   META_TEXTURE_FLAGS_NONE);
-          offscreen = cogl_offscreen_new_with_texture (monitor->texture);
+          /* mutter-rt: drawn to without clipping (draw_texture, a
+           * rectangle): no depth and stencil buffer, 32 MB at 4K */
+          offscreen =
+            cogl_offscreen_new_with_texture_no_depth_stencil (monitor->texture);
           monitor->fbo = COGL_FRAMEBUFFER (offscreen);
         }
 

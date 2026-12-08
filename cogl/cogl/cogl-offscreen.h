@@ -91,6 +91,22 @@ COGL_EXPORT CoglOffscreen *
 cogl_offscreen_new_with_texture (CoglTexture *texture);
 
 /**
+ * cogl_offscreen_new_with_texture_no_depth_stencil: (skip)
+ * @texture: A #CoglTexture pointer
+ *
+ * As cogl_offscreen_new_with_texture(), without a depth and a stencil
+ * buffer (mutter-rt): for a framebuffer that is only blitted to, or drawn
+ * to without clipping (cogl clips to anything but a screen-aligned
+ * rectangle with the stencil buffer). A depth-stencil buffer is 4 bytes a
+ * pixel: 32 MB for a 4K framebuffer.
+ *
+ * Return value: (transfer full): a newly instantiated #CoglOffscreen
+ *   framebuffer.
+ */
+COGL_EXPORT CoglOffscreen *
+cogl_offscreen_new_with_texture_no_depth_stencil (CoglTexture *texture);
+
+/**
  * cogl_offscreen_get_texture:
  *
  * Returns: (transfer none): a #CoglTexture

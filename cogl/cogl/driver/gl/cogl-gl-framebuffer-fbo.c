@@ -124,6 +124,20 @@ ensure_bits_initialized (CoglGlFramebufferFbo *gl_framebuffer_fbo)
         {
           int *value =
             (int *) ((uint8_t *) bits + params[i].offset);
+          int type = GL_NONE;
+
+          /* An attachment that is not there (an offscreen without depth
+           * and stencil, COGL_OFFSCREEN_DISABLE_DEPTH_AND_STENCIL) has no
+           * sizes: asking for one is GL_INVALID_OPERATION */
+          GE (ctx, glGetFramebufferAttachmentParameteriv (GL_FRAMEBUFFER,
+                                                          params[i].attachment,
+                                                          GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE,
+                                                          &type));
+          if (type == GL_NONE)
+            {
+              *value = 0;
+              continue;
+            }
 
           GE (ctx, glGetFramebufferAttachmentParameteriv (GL_FRAMEBUFFER,
                                                           params[i].attachment,

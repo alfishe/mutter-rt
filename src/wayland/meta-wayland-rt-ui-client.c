@@ -1072,7 +1072,9 @@ render_dma_buf_new (MetaBackend         *backend,
                                                         meta_drm_buffer_get_stride (buffer),
                                                         meta_drm_buffer_get_offset (buffer, 0),
                                                         modifiers->len ? modifier : NULL,
-                                                        format->drm_format, error);
+                                                        format->drm_format,
+                                                        FALSE /* blitted to (layer_fill) */,
+                                                        error);
   if (!fb)
     {
       close (fd);

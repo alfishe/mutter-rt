@@ -373,6 +373,38 @@ cogl_renderer_create_dma_buf (CoglRenderer     *renderer,
                               int               height,
                               GError          **error);
 
+/**
+ * CoglDmaBufFlags:
+ * @COGL_DMA_BUF_FLAG_NONE: as cogl_renderer_create_dma_buf()
+ * @COGL_DMA_BUF_FLAG_BLIT_ONLY: the framebuffer is only blitted to (or
+ *   drawn to without clipping): no depth and stencil buffer
+ *   (cogl_offscreen_new_with_texture_no_depth_stencil())
+ *
+ * How a DMA buffer's framebuffer is used (mutter-rt).
+ */
+typedef enum
+{
+  COGL_DMA_BUF_FLAG_NONE = 0,
+  COGL_DMA_BUF_FLAG_BLIT_ONLY = 1 << 0,
+} CoglDmaBufFlags;
+
+/**
+ * cogl_renderer_create_dma_buf_with_flags: (skip)
+ *
+ * As cogl_renderer_create_dma_buf(), with @flags (mutter-rt).
+ *
+ * Returns: (nullable)(transfer full): a #CoglDmaBufHandle
+ */
+COGL_EXPORT CoglDmaBufHandle *
+cogl_renderer_create_dma_buf_with_flags (CoglRenderer     *renderer,
+                                         CoglPixelFormat   format,
+                                         uint64_t         *modifiers,
+                                         int               n_modifiers,
+                                         int               width,
+                                         int               height,
+                                         CoglDmaBufFlags   flags,
+                                         GError          **error);
+
 
 /**
  * cogl_renderer_is_dma_buf_supported:

@@ -85,6 +85,14 @@ cogl_offscreen_new_with_texture (CoglTexture *texture)
   return _cogl_offscreen_new_with_texture_full (texture, 0, 0);
 }
 
+CoglOffscreen *
+cogl_offscreen_new_with_texture_no_depth_stencil (CoglTexture *texture)
+{
+  return _cogl_offscreen_new_with_texture_full (texture,
+                                                COGL_OFFSCREEN_DISABLE_DEPTH_AND_STENCIL,
+                                                0);
+}
+
 CoglTexture *
 cogl_offscreen_get_texture (CoglOffscreen *offscreen)
 {

@@ -717,6 +717,8 @@ meta_screen_cast_virtual_stream_src_class_init (MetaScreenCastVirtualStreamSrcCl
     meta_screen_cast_virtual_stream_src_record_to_buffer;
   src_class->record_to_framebuffer =
     meta_screen_cast_virtual_stream_src_record_to_framebuffer;
+  /* a blit of the view (the cursor, if embedded, a rectangle drawn) */
+  src_class->records_by_blit = TRUE;
   src_class->record_follow_up =
     meta_screen_cast_virtual_stream_record_follow_up;
   src_class->set_cursor_metadata =

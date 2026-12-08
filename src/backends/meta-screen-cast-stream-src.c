@@ -1411,7 +1411,10 @@ on_stream_add_buffer (void             *data,
                                                 cogl_format,
                                                 priv->video_format.modifier,
                                                 priv->video_format.size.width,
-                                                priv->video_format.size.height);
+                                                priv->video_format.size.height,
+                                                META_SCREEN_CAST_STREAM_SRC_GET_CLASS (src)->records_by_blit ?
+                                                COGL_DMA_BUF_FLAG_BLIT_ONLY :
+                                                COGL_DMA_BUF_FLAG_NONE);
       if (!dmabuf_handle)
         {
           GArray *modifiers;

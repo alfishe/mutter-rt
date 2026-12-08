@@ -127,6 +127,62 @@ meta_test_virtual_monitor_create (void)
   clutter_actor_destroy (actor);
 }
 
+/*
+ * mutter-rt: a mode change of a virtual monitor (a remote desktop client
+ * resized) rebuilds the views; the old view's framebuffer (a full frame of
+ * the old size) must go with its view. detach_onscreens kept it until the
+ * next KMS mode set, which never comes with virtual monitors only: every
+ * resize kept a frame for good.
+ */
+static void
+meta_test_virtual_monitor_resize_frees_view (void)
+{
+  MetaBackend *backend = meta_context_get_backend (test_context);
+  MetaMonitorManager *monitor_manager = meta_backend_get_monitor_manager (backend);
+  MetaRenderer *renderer = meta_backend_get_renderer (backend);
+  MetaVirtualMonitor *virtual_monitor;
+  g_autoptr (MetaVirtualMonitorInfo) monitor_info = NULL;
+  GError *error = NULL;
+  ClutterStageView *view = NULL;
+  CoglFramebuffer *framebuffer = NULL;
+  GList *views;
+  int i;
+
+  g_assert_null (meta_renderer_get_views (renderer));
+
+  monitor_info = meta_virtual_monitor_info_new (80, 60, 60.0,
+                                                "MetaTestVendor",
+                                                "MetaVirtualMonitor",
+                                                "0x1235");
+  virtual_monitor = meta_monitor_manager_create_virtual_monitor (monitor_manager,
+                                                                 monitor_info,
+                                                                 &error);
+  if (!virtual_monitor)
+    g_error ("Failed to create virtual monitor: %s", error->message);
+  meta_monitor_manager_reload (monitor_manager);
+
+  for (i = 0; i < 3; i++)
+    {
+      views = meta_renderer_get_views (renderer);
+      g_assert_cmpint (g_list_length (views), ==, 1);
+      view = views->data;
+      framebuffer = clutter_stage_view_get_framebuffer (view);
+      g_assert_cmpint (cogl_framebuffer_get_width (framebuffer), ==, 80 + 20 * i);
+      g_object_add_weak_pointer (G_OBJECT (view), (gpointer *) &view);
+      g_object_add_weak_pointer (G_OBJECT (framebuffer), (gpointer *) &framebuffer);
+
+      meta_virtual_monitor_set_mode (virtual_monitor, 100 + 20 * i, 60, 60.0);
+      meta_monitor_manager_reload (monitor_manager);
+
+      g_assert_null (view);
+      g_assert_null (framebuffer);
+    }
+
+  g_object_unref (virtual_monitor);
+  meta_monitor_manager_reload (monitor_manager);
+  g_assert_null (meta_renderer_get_views (renderer));
+}
+
 void
 init_virtual_monitor_tests (MetaContext *context)
 {
@@ -134,4 +190,6 @@ init_virtual_monitor_tests (MetaContext *context)
 
   g_test_add_func ("/backends/native/virtual-monitor/create",
                    meta_test_virtual_monitor_create);
+  g_test_add_func ("/backends/native/virtual-monitor/resize-frees-view",
+                   meta_test_virtual_monitor_resize_frees_view);
 }

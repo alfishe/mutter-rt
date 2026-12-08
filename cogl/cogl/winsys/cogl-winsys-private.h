@@ -94,6 +94,7 @@ typedef struct _CoglWinsysVtable
                               int               n_modifiers,
                               int               width,
                               int               height,
+                              CoglDmaBufFlags   flags,
                               GError          **error);
 
   gboolean

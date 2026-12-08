@@ -763,6 +763,23 @@ cogl_renderer_create_dma_buf (CoglRenderer     *renderer,
                               int               height,
                               GError          **error)
 {
+  return cogl_renderer_create_dma_buf_with_flags (renderer, format,
+                                                  modifiers, n_modifiers,
+                                                  width, height,
+                                                  COGL_DMA_BUF_FLAG_NONE,
+                                                  error);
+}
+
+CoglDmaBufHandle *
+cogl_renderer_create_dma_buf_with_flags (CoglRenderer     *renderer,
+                                         CoglPixelFormat   format,
+                                         uint64_t         *modifiers,
+                                         int               n_modifiers,
+                                         int               width,
+                                         int               height,
+                                         CoglDmaBufFlags   flags,
+                                         GError          **error)
+{
   const CoglWinsysVtable *winsys = _cogl_renderer_get_winsys (renderer);
 
   if (winsys->renderer_create_dma_buf)
@@ -770,6 +787,7 @@ cogl_renderer_create_dma_buf (CoglRenderer     *renderer,
                                             format,
                                             modifiers, n_modifiers,
                                             width, height,
+                                            flags,
                                             error);
 
   g_set_error (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
