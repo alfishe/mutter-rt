@@ -149,6 +149,7 @@ struct _Client
   struct wl_seat *seat;
   struct wl_pointer *pointer;
   struct wl_keyboard *keyboard;
+  gboolean keyboard_fresh;    /* no key event on it yet */
   GArray *core_monitors;      /* CoreMonitor, as applied */
   GArray *new_monitors;       /* CoreMonitor, the batch's */
   gboolean monitors_received;
@@ -2222,8 +2223,30 @@ p_leave (void *data, struct wl_pointer *pointer, uint32_t serial,
          struct wl_surface *surface)
 {
   Client *c = data;
+  Layer *layer = c->pointer_layer;
+  static const float at[] = { 0.5f, 0.25f, 0.75f, 0.125f, 0.875f };
+  guint i, j;
 
   c->pointer_layer = NULL;
+  /* The core's pointer went off the layer's input region (onto a window):
+   * the UI's goes to a point of the layer outside that region too, so
+   * that the shell's actors under its last position get their leave
+   * (hover, the dock's labels); it would stay on them otherwise. */
+  if (!layer || !c->vpointer)
+    return;
+  for (i = 0; i < G_N_ELEMENTS (at); i++)
+    for (j = 0; j < G_N_ELEMENTS (at); j++)
+      {
+        int x = (int) (layer->rect.width * at[i]);
+        int y = (int) (layer->rect.height * at[j]);
+
+        if (layer->input && mtk_region_contains_point (layer->input, x, y))
+          continue;
+        clutter_virtual_input_device_notify_absolute_motion (c->vpointer, now_us (),
+                                                             layer->rect.x + x,
+                                                             layer->rect.y + y);
+        return;
+      }
 }
 
 static void
@@ -2422,7 +2445,16 @@ static void
 k_key (void *data, struct wl_keyboard *keyboard, uint32_t serial,
        uint32_t time, uint32_t key, uint32_t state)
 {
-  key_set (data, key, state == WL_KEYBOARD_KEY_STATE_PRESSED);
+  Client *c = data;
+  gboolean pressed = state == WL_KEYBOARD_KEY_STATE_PRESSED;
+
+  /* A keyboard that came with its first key (a remote desktop session's
+   * virtual keyboard) came after that key's press, which no wl_keyboard
+   * got: its release first is the whole key */
+  if (c->keyboard_fresh && !pressed && !key_pressed (c, key))
+    key_set (c, key, TRUE);
+  c->keyboard_fresh = FALSE;
+  key_set (c, key, pressed);
 }
 
 static void
@@ -2452,6 +2484,29 @@ seat_capabilities (void *data, struct wl_seat *seat, uint32_t caps)
 {
   Client *c = data;
 
+  /* The core takes a capability away when its last device of the kind
+   * goes (a remote desktop session ends: its virtual devices go) and makes
+   * the objects it had handed out inert: they get no events any more,
+   * also once the capability is back. Release them, so that a new one is
+   * taken when it is. */
+  if (!(caps & WL_SEAT_CAPABILITY_POINTER) && c->pointer)
+    {
+      if (wl_pointer_get_version (c->pointer) >= WL_POINTER_RELEASE_SINCE_VERSION)
+        wl_pointer_release (c->pointer);
+      else
+        wl_pointer_destroy (c->pointer);
+      c->pointer = NULL;
+      c->pointer_layer = NULL;
+    }
+  if (!(caps & WL_SEAT_CAPABILITY_KEYBOARD) && c->keyboard)
+    {
+      release_all_keys (c);
+      if (wl_keyboard_get_version (c->keyboard) >= WL_KEYBOARD_RELEASE_SINCE_VERSION)
+        wl_keyboard_release (c->keyboard);
+      else
+        wl_keyboard_destroy (c->keyboard);
+      c->keyboard = NULL;
+    }
   if ((caps & WL_SEAT_CAPABILITY_POINTER) && !c->pointer)
     {
       c->pointer = wl_seat_get_pointer (seat);
@@ -2460,6 +2515,7 @@ seat_capabilities (void *data, struct wl_seat *seat, uint32_t caps)
   if ((caps & WL_SEAT_CAPABILITY_KEYBOARD) && !c->keyboard)
     {
       c->keyboard = wl_seat_get_keyboard (seat);
+      c->keyboard_fresh = TRUE;
       wl_keyboard_add_listener (c->keyboard, &keyboard_listener, c);
     }
 }

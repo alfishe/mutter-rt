@@ -41,7 +41,13 @@ with the core's (rt-mirror-dump -1, a new client's whole state):
              dmabuf (no readback); without one, wl_shm
   pointer    the core's pointer reaches the shell through its above layer:
              clicks on the Activities button (a remote desktop session on
-             the core) open and close the overview
+             the core) open and close the overview, the pointer moved off
+             the panel takes the button's hover with it; after that session
+             ended and a new one started (the core's seat lost its pointer
+             and keyboard and got them back) a click and a key (Escape
+             closes the overview) still reach the shell; a session's first
+             key, its keyboard's coming, while the overview is open reaches
+             the shell too
   dynamic    the shell's dynamic workspaces converge (one empty workspace
              at the end) and stay put: no ping-pong between core and UI
   core side  windows coming and going on the core, and requests of another
@@ -1553,17 +1559,26 @@ try:
 
     # ---- pointer: the core's input reaches the shell through its layer ----
     # (a remote desktop session on the core: relative motion to the top left
-    # corner, then to the Activities button, a click toggles the overview)
+    # corner, then to the Activities button, a click toggles the overview).
+    # Then the session ends and a new one starts, as when a remote desktop
+    # client reconnects: the core's seat loses its pointer and keyboard (the
+    # session's virtual devices go) and gets them back; the shell takes
+    # input again (the core makes the old wl_pointer and wl_keyboard inert)
     if os.environ.get('MUTTER_RT_UI_LAYERS') != '0':
         import dbus
         sb = dbus.bus.BusConnection(ENV['DBUS_SESSION_BUS_ADDRESS'])
         rd = dbus.Interface(sb.get_object('org.gnome.Mutter.RemoteDesktop',
                                           '/org/gnome/Mutter/RemoteDesktop'),
                             'org.gnome.Mutter.RemoteDesktop')
-        session = dbus.Interface(sb.get_object('org.gnome.Mutter.RemoteDesktop',
-                                               rd.CreateSession()),
-                                 'org.gnome.Mutter.RemoteDesktop.Session')
-        session.Start()
+
+        def rd_session():
+            s = dbus.Interface(sb.get_object('org.gnome.Mutter.RemoteDesktop',
+                                             rd.CreateSession()),
+                               'org.gnome.Mutter.RemoteDesktop.Session')
+            s.Start()
+            return s
+
+        session = rd_session()
         pos = ev('(() => { const a = Main.panel.statusArea.activities;'
                  ' const [x, y] = a.get_transformed_position();'
                  ' const [w, h] = a.get_transformed_size();'
@@ -1578,12 +1593,63 @@ try:
             time.sleep(0.05)
             session.NotifyPointerButton(0x110, False)
 
+        def key(code):
+            session.NotifyKeyboardKeycode(code, True)
+            time.sleep(0.05)
+            session.NotifyKeyboardKeycode(code, False)
+
+        # the session's virtual keyboard comes with its first key (its
+        # device, the seat's keyboard): a Shift first, before the overview
+        # (the first key in the overview: the third session below)
+        key(42)    # KEY_LEFTSHIFT
+        time.sleep(0.5)
         click()
         converge('pointer: a click on Activities opens the overview %s' % pos, 10,
                  lambda c, u: u['overview'])
         time.sleep(1)
         click()
         converge('pointer: a second click closes it', 10, lambda c, u: not u['overview'])
+        # the pointer off the panel (onto the desktop, the core's): the
+        # button under its last position loses its hover (the dock's labels
+        # stayed up otherwise)
+        time.sleep(0.5)
+        hover = 'Main.panel.statusArea.activities.hover'
+        converge('pointer: Activities hovered after the clicks', 5, lambda c, u: ev(hover))
+        session.NotifyPointerMotionRelative(400.0, 400.0)
+        converge('pointer: off the panel, Activities not hovered', 5, lambda c, u: not ev(hover))
+        session.Stop()
+        time.sleep(1)
+        session = rd_session()
+        key(42)
+        time.sleep(0.5)
+        click()
+        converge('pointer: a click after a new remote desktop session opens the overview', 10,
+                 lambda c, u: u['overview'])
+        time.sleep(1)
+        # the overview is modal: the core sends the keys to the shell's
+        # wl_keyboard (the Super key would not tell: it is the overlay_key
+        # event of the protocol). Opened here too, so that the check stands
+        # on its own when the click did not reach the shell
+        ev('Main.overview.show(), 1')
+        converge('keyboard: the overview open for Escape', 10, lambda c, u: u['overview'])
+        time.sleep(1)
+        key(1)    # KEY_ESC
+        converge('keyboard: Escape after a new session closes it', 10,
+                 lambda c, u: not u['overview'])
+        session.Stop()
+        # a session whose first key comes while the overview is open: its
+        # virtual keyboard comes then, the shell has the keyboard's focus
+        # (the core takes it again for the modal UI) and gets that key
+        time.sleep(1)
+        session = rd_session()
+        time.sleep(0.5)
+        click()
+        converge('pointer: a click in a session without a keyboard yet opens the overview', 10,
+                 lambda c, u: u['overview'])
+        time.sleep(1)
+        key(1)    # KEY_ESC, the session's first key
+        converge("keyboard: the session's first key, Escape, closes it", 10,
+                 lambda c, u: not u['overview'])
         session.Stop()
 
     # ---- core side ----

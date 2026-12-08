@@ -1398,6 +1398,26 @@ set_modal (RtUi     *ui,
     }
 }
 
+/* A keyboard that comes while the UI is modal (a remote desktop session's
+ * virtual keyboard comes with its first key) gets the seat's focus window
+ * (meta_wayland_keyboard_enable), not the UI's layer: its keys, the first
+ * one too, would go to that window. Its focus is taken again through the
+ * event handlers, the modal one first. */
+static void
+device_added_cb (ClutterSeat        *seat,
+                 ClutterInputDevice *device,
+                 RtUi               *ui)
+{
+  MetaWaylandSeat *wayland_seat = ui->compositor->seat;
+
+  if (!ui->modal_handler ||
+      clutter_input_device_get_device_type (device) != CLUTTER_KEYBOARD_DEVICE ||
+      !meta_wayland_seat_has_keyboard (wayland_seat))
+    return;
+  meta_wayland_input_invalidate_focus (meta_wayland_seat_get_input (wayland_seat),
+                                       clutter_seat_get_keyboard (seat), NULL);
+}
+
 static gboolean
 implicit_modal_timeout_cb (gpointer user_data)
 {
@@ -2149,6 +2169,9 @@ meta_wayland_rt_ui_init (MetaWaylandCompositor *compositor)
   meta_wayland_filter_manager_add_global (filter_manager, global,
                                           rt_ui_filter, ui);
 
+  /* after the Wayland seat's own handler: it enables the keyboard */
+  g_signal_connect_after (clutter_backend_get_default_seat (clutter_get_default_backend ()),
+                          "device-added", G_CALLBACK (device_added_cb), ui);
   g_signal_connect (ui->context, "started", G_CALLBACK (context_started_cb), ui);
   g_signal_connect (ui->context, "prepare-shutdown", G_CALLBACK (prepare_shutdown_cb), ui);
   /* lives as long as the compositor */
