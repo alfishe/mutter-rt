@@ -37,6 +37,7 @@ clutter_conform_tests_general_tests = [
   'event-delivery',
   'frame-clock',
   'frame-clock-estimate',
+  'virtual-vblank',
   'gl-pool',
   'frame-clock-timeline',
   'timeline-first-step',

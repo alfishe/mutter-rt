@@ -24,6 +24,7 @@
 #include "config.h"
 
 #include "backends/meta-stage-view-private.h"
+#include "clutter/clutter-virtual-vblank.h"
 #include "core/util-private.h"
 
 #include <errno.h>
@@ -48,11 +49,13 @@ typedef struct _MetaStageViewPrivate
 
   guint notify_presented_handle_id;
 
-  /* Virtual vblank of an offscreen view: presentations fall on a fixed grid
-   * of refresh intervals starting at the first one (ns, CLOCK_MONOTONIC). */
+  /* Virtual vblank of an offscreen view (ns, CLOCK_MONOTONIC): refreshes
+   * are counted from the first presentation (the sequence, MSC) */
   int64_t vblank_origin_ns;
-  /* grid index given to the newest queued frame */
+  /* sequence given to the newest queued frame */
   int64_t vblank_last_n;
+  /* the rate limit (clutter_virtual_vblank_time) */
+  ClutterVirtualVblank vblank_limit;
   /* frames swapped, not yet presented, oldest first (NotifyPresentedClosure) */
   GQueue vblank_queue;
   /* MUTTER_RT_VBLANK_TIMER=glib: a GLib timeout (ms resolution) */
@@ -253,6 +256,29 @@ notify_presented_idle (gpointer user_data)
  *
  * MUTTER_RT_VIRTUAL_VBLANK=0 restores the stock behavior.
  *
+ * Not a fixed grid, though: a display's vblank comes at its own phase, and a
+ * client that draws on its own clock (a video player, at the refresh rate)
+ * then waits for it. Its frame callbacks come when the compositor has
+ * painted, so a player blocked in eglSwapBuffers commits just after a frame
+ * was dispatched and is shown a refresh later, 17..33 ms after its time at
+ * 60 Hz, with the sound still on time: tests/integration/av_sync.sh of
+ * unreal-rdp measured the pictures 15..28 ms behind the sound, 0..1 ms with
+ * the stock behavior. Here a frame is presented when it is done, as long as
+ * the view stays at its refresh rate: a rate limit (GCRA,
+ * clutter-virtual-vblank.h). After a frame held for the limit, a frame less
+ * than half a refresh before its time is shown at once and pays back part
+ * of the backlog: a player
+ * that starts right after frames at the limit (an animation) would
+ * otherwise stay behind for good, a stream at exactly the rate never pays it
+ * back. The frame clock starts a frame asked for in that window at once,
+ * one asked for before it at the time the limit allows
+ * (clutter_frame_clock_set_earliest_presentation), not a render time
+ * estimate before the next refresh. A client drawing on frame callbacks in
+ * under half a refresh still gets one frame per refresh; a player's frames,
+ * at the refresh rate with some jitter, are painted and presented when
+ * committed.
+ * MUTTER_RT_VBLANK_GRID=1 restores the fixed grid (A/B).
+ *
  * The vblank is a timerfd with an absolute deadline in ns: a GLib timeout
  * wakes up to 1 ms late (poll() takes ms), a quarter of a refresh at 240 Hz,
  * and a late presentation makes the frame clock start the next frame late.
@@ -281,6 +307,16 @@ vblank_timer_glib (void)
   if (glib < 0)
     glib = g_strcmp0 (g_getenv ("MUTTER_RT_VBLANK_TIMER"), "glib") == 0;
   return glib;
+}
+
+static gboolean
+vblank_grid (void)
+{
+  static int grid = -1;
+
+  if (grid < 0)
+    grid = g_strcmp0 (g_getenv ("MUTTER_RT_VBLANK_GRID"), "1") == 0;
+  return grid;
 }
 
 static void arm_virtual_vblank (MetaStageView *view);
@@ -635,13 +671,32 @@ meta_stage_view_perform_fake_swap (MetaStageView *view,
 
       if (priv->vblank_origin_ns == 0)
         priv->vblank_origin_ns = now_ns;
-      /* the first grid point not before now, and after the one of the frame
-       * queued before: one frame per vblank, as a display flips */
-      n = (int64_t) ceil ((now_ns - priv->vblank_origin_ns) / interval_ns);
-      if (n <= priv->vblank_last_n)
-        n = priv->vblank_last_n + 1;
+      if (vblank_grid ())
+        {
+          /* the first grid point not before now, and after the one of the
+           * frame queued before: one frame per vblank, as a display flips */
+          n = (int64_t) ceil ((now_ns - priv->vblank_origin_ns) / interval_ns);
+          if (n <= priv->vblank_last_n)
+            n = priv->vblank_last_n + 1;
+          vblank_ns = priv->vblank_origin_ns + llround (n * interval_ns);
+        }
+      else
+        {
+          vblank_ns = clutter_virtual_vblank_time (&priv->vblank_limit, now_ns,
+                                                interval_ns);
+          /* the next frame: drawn when a client commits, if the rate allows */
+          clutter_frame_clock_set_earliest_presentation (
+            clutter_stage_view_get_frame_clock (clutter_view),
+            (int64_t) (clutter_virtual_vblank_earliest_ns (&priv->vblank_limit,
+                                                           interval_ns) / 1000),
+            (int64_t) (clutter_virtual_vblank_at_once_from_ns (&priv->vblank_limit,
+                                                               interval_ns) / 1000));
+          /* the refreshes since the first: a step over 1 is a skipped one */
+          n = llround ((vblank_ns - priv->vblank_origin_ns) / interval_ns);
+          if (n <= priv->vblank_last_n)
+            n = priv->vblank_last_n + 1;
+        }
       priv->vblank_last_n = n;
-      vblank_ns = priv->vblank_origin_ns + llround (n * interval_ns);
 
       /* a display flips one frame per vblank: double buffering (see
        * clutter_frame_clock_set_triple_buffering_allowed) */

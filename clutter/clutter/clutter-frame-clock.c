@@ -95,6 +95,10 @@ struct _ClutterFrameClock
   /* FALSE: double buffering only, unless MUTTER_DEBUG_TRIPLE_BUFFERING
    * forces a mode (see clutter_frame_clock_set_triple_buffering_allowed) */
   gboolean triple_buffering_allowed;
+  /* the next frame is presented when done, not before this
+   * (clutter_frame_clock_set_earliest_presentation); 0: a display's vblank */
+  int64_t earliest_presentation_time_us;
+  int64_t at_once_from_us;
   /* a lone frame over the budget does not raise the render time estimate
    * (clutter_frame_clock_set_skip_lone_overruns) */
   gboolean skip_lone_overruns;
@@ -606,6 +610,25 @@ calculate_next_update_time_us (ClutterFrameClock *frame_clock,
 
       *out_next_presentation_time_us = 0;
       *out_next_frame_deadline_us = 0;
+      return;
+    }
+
+  if (frame_clock->earliest_presentation_time_us)
+    {
+      /* presented when done, from the earliest time on: started then, not
+       * the render time estimate before (there is no deadline to make; a
+       * frame started early waits, and a commit made meanwhile waits for
+       * the next one: an estimate held high for seconds by one heavy frame,
+       * a window mapped, showed a player's frames a refresh late) */
+      if (now_us >= frame_clock->at_once_from_us)
+        next_presentation_time_us = now_us;
+      else
+        next_presentation_time_us =
+          MAX (now_us, frame_clock->earliest_presentation_time_us);
+      next_update_time_us = next_presentation_time_us;
+      *out_next_update_time_us = next_update_time_us;
+      *out_next_presentation_time_us = next_presentation_time_us;
+      *out_next_frame_deadline_us = next_presentation_time_us;
       return;
     }
 
@@ -1504,6 +1527,27 @@ clutter_frame_clock_set_triple_buffering_allowed (ClutterFrameClock *frame_clock
                                                   gboolean           allowed)
 {
   frame_clock->triple_buffering_allowed = allowed;
+}
+
+/*
+ * mutter-rt: a view without a display (src/backends/meta-stage-view.c)
+ * presents a frame when it is done, as long as it stays at its refresh rate:
+ * TIME_US is the earliest the next one can be presented. The next frame
+ * starts then (now if that has come), not the render time estimate before a
+ * refresh after the last presentation: a client that commits on its own
+ * clock (a video player) is painted at once instead of on the next refresh
+ * of the clock's own grid. Asked for from AT_ONCE_FROM_US on, it starts at
+ * once: the view shows a frame almost on time at once
+ * (clutter-virtual-vblank.h); asked for before, it waits for TIME_US (a
+ * client drawing on every frame callback). 0: a display's vblank (stock).
+ */
+void
+clutter_frame_clock_set_earliest_presentation (ClutterFrameClock *frame_clock,
+                                               int64_t            time_us,
+                                               int64_t            at_once_from_us)
+{
+  frame_clock->earliest_presentation_time_us = time_us;
+  frame_clock->at_once_from_us = at_once_from_us;
 }
 
 /*

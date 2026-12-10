@@ -91,6 +91,7 @@ reaches it through `session-shell.sh`). Unset means the default.
 | Variable | Default | |
 |---|---|---|
 | `MUTTER_RT_VIRTUAL_VBLANK=0` | on | Off: virtual monitors without mutter-rt's virtual vblank (stock behaviour). |
+| `MUTTER_RT_VBLANK_GRID=1` | presented when done, at most the refresh rate | Virtual monitors present on a fixed refresh grid instead (shows a video player's frames up to a refresh late: sound ahead of the picture). |
 | `MUTTER_RT_VBLANK_TIMER=glib` | timerfd | The stock millisecond GLib timeout instead of the microsecond timerfd. |
 | `MUTTER_DEBUG_TRIPLE_BUFFERING=auto\|always` | double on virtual monitors | Force a buffering mode everywhere (Ubuntu's switch). |
 | `MUTTER_RT_MAIN_REALTIME=1` | 1 in `session-shell.sh`, else off | The main thread real time through RTKit, one priority below the KMS thread. |

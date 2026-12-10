@@ -841,6 +841,81 @@ frame_clock_notify_ready (void)
   clutter_frame_clock_destroy (frame_clock);
 }
 
+/*
+ * mutter-rt: a view that presents when done (a virtual monitor) gives the
+ * earliest time of its next presentation; the frame clock starts the frame
+ * then, not the render time estimate before it (here 13 ms: a frame waits
+ * that long after being drawn, and a client commit made meanwhile waits for
+ * the next frame).
+ */
+typedef struct _EarliestTest
+{
+  GMainLoop *main_loop;
+  int frames;
+  int64_t earliest_us;
+  int64_t min_margin_us;
+} EarliestTest;
+
+static ClutterFrameResult
+earliest_frame_clock_frame (ClutterFrameClock *frame_clock,
+                            ClutterFrame      *frame,
+                            gpointer           user_data)
+{
+  EarliestTest *test = user_data;
+  int64_t now_us = g_get_monotonic_time ();
+  ClutterFrameInfo frame_info;
+
+  if (test->earliest_us)
+    test->min_margin_us = MIN (test->min_margin_us, now_us - test->earliest_us);
+  if (++test->frames == 8)
+    {
+      g_main_loop_quit (test->main_loop);
+      return CLUTTER_FRAME_RESULT_IDLE;
+    }
+
+  /* presented at once, its GPU work measured long: a high estimate */
+  init_frame_info (&frame_info, now_us);
+  frame_info.cpu_time_before_buffer_swap_us = now_us;
+  frame_info.has_valid_gpu_rendering_duration = TRUE;
+  frame_info.gpu_rendering_duration_ns = 12 * 1000 * 1000;
+  clutter_frame_clock_notify_presented (frame_clock, &frame_info);
+
+  test->earliest_us = now_us + 8000;
+  clutter_frame_clock_set_earliest_presentation (frame_clock, test->earliest_us,
+                                                 test->earliest_us + 1);
+  clutter_frame_clock_schedule_update (frame_clock);
+
+  return CLUTTER_FRAME_RESULT_PENDING_PRESENTED;
+}
+
+static const ClutterFrameListenerIface earliest_frame_listener_iface = {
+  .frame = earliest_frame_clock_frame,
+};
+
+static void
+frame_clock_earliest_presentation (void)
+{
+  EarliestTest test = { 0 };
+  ClutterFrameClock *frame_clock;
+
+  test.main_loop = g_main_loop_new (NULL, FALSE);
+  test.min_margin_us = G_MAXINT64;
+  frame_clock = clutter_frame_clock_new (refresh_rate,
+                                         0,
+                                         NULL,
+                                         &earliest_frame_listener_iface,
+                                         &test);
+  clutter_frame_clock_schedule_update (frame_clock);
+  g_main_loop_run (test.main_loop);
+
+  /* never started before the earliest time (the main loop's timers may be
+   * a little early in their rounding); with the estimate it was ~4 ms */
+  g_assert_cmpint (test.min_margin_us, >=, -500);
+
+  g_main_loop_unref (test.main_loop);
+  clutter_frame_clock_destroy (frame_clock);
+}
+
 CLUTTER_TEST_SUITE (
   CLUTTER_TEST_UNIT ("/frame-clock/schedule-update", frame_clock_schedule_update)
   CLUTTER_TEST_UNIT ("/frame-clock/immediate-present", frame_clock_immediate_present)
@@ -852,4 +927,5 @@ CLUTTER_TEST_SUITE (
   CLUTTER_TEST_UNIT ("/frame-clock/reschedule-on-idle", frame_clock_reschedule_on_idle)
   CLUTTER_TEST_UNIT ("/frame-clock/destroy-signal", frame_clock_destroy_signal)
   CLUTTER_TEST_UNIT ("/frame-clock/notify-ready", frame_clock_notify_ready)
+  CLUTTER_TEST_UNIT ("/frame-clock/earliest-presentation", frame_clock_earliest_presentation)
 )
