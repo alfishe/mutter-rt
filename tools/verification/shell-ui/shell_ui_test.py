@@ -1104,6 +1104,33 @@ def cadence_log(path):
     return sorted(out)
 
 
+def host_steal():
+    """In the KMS VM: [(ns, steal_ns)], when the host's time taken from the
+    vCPUs grew (kms-vm/guest.sh); [] elsewhere."""
+    path = os.path.join(os.environ.get('KMS_VM_OUT', ''), 'steal.log')
+    if not os.environ.get('KMS_VM_OUT') or not os.path.exists(path):
+        return []
+    out = []
+    for line in open(path):
+        p = line.split()
+        if len(p) == 2:
+            out.append((int(p[0]), int(p[1])))
+    return out
+
+
+def host_took(steal, a_ns, b_ns):
+    """Did the host take a vCPU between two frames (a refresh's margin: the
+    steal is counted in clock ticks, seen up to a tick late)? A frame late
+    then is the host's, not the compositor's."""
+    if not steal:
+        return False
+    times = [t for t, _ in steal]
+    lo = bisect.bisect_left(times, a_ns - 20_000_000)
+    hi = bisect.bisect_right(times, b_ns + 20_000_000)
+    before = steal[lo - 1][1] if lo > 0 else steal[0][1]
+    return hi > lo and steal[hi - 1][1] > before
+
+
 def outputs_checks():
     """The core on KMS outputs follows their mode changes and hot plugs, and
     the UI process its monitors (mirrored, a layer pair each), while an
@@ -1183,18 +1210,25 @@ def outputs_checks():
     # event do not. The VM renders in software on a few vCPUs, scheduled by
     # a host that runs other work: missed refreshes are noise there (12 to
     # 40 of ~2100 seen) and only reported; a stall fails. Frame timing proper
-    # is gated by the host checks, not here.
+    # is gated by the host checks, not here. Pairs while the host took a
+    # vCPU (steal) do not count: at load 50-60 it stopped the guest for
+    # 100+ ms.
+    steal = host_steal()
     edges = sorted(t for _, t, _ in events)
     bounds = [P[0][0]] + edges + [P[-1][0] + 1]
-    missed = frames = 0
+    missed = frames = took = 0
     longest = 0.0
     for lo, hi in zip(bounds, bounds[1:]):
         part = [p for p in P if lo + (1.5e9 if lo in edges else 0) <= p[0] < hi]
         frames += len(part)
         for a, b in zip(part, part[1:]):
+            if b[2] - a[2] > 1 and host_took(steal, a[0], b[0]):
+                took += 1
+                continue
             missed += max(0, b[2] - a[2] - 1)
             longest = max(longest, (b[0] - a[0]) / 1e6)
-    print('  outputs: O missed %d refreshes in %d steady frames' % (missed, frames))
+    print('  outputs: O missed %d refreshes in %d steady frames '
+          '(%d late frames while the host took a vCPU left out)' % (missed, frames, took))
     check(0 < longest < 100,
           'outputs: O never stalled in the steady parts (longest interval %.1f ms)'
           % longest)
@@ -1274,9 +1308,15 @@ def vrr_checks():
     # device (vkms keeps its fixed rate) but for one in a hundred
     on_t = on[0][0] if on else t0
     span = [p for p in P if on_t + 0.5e9 < p[0] < t_ov or t_ov_end + 1.5e9 < p[0] < t_off]
-    missed = sum(max(0, b[2] - a[2] - 1) for a, b in zip(span, span[1:]) if b[0] - a[0] < 1e9)
-    gaps = [round((b[0] - a[0]) / 1e6, 1) for a, b in zip(P, P[1:])]
-    log('  vrr: longest intervals of V (ms): %s' % sorted(gaps)[-5:])
+    # pairs while the host took a vCPU do not count (as in outputs_checks)
+    steal = host_steal()
+    took = [(a, b) for a, b in zip(P, P[1:]) if b[2] - a[2] > 1 and host_took(steal, a[0], b[0])]
+    took_set = set(took)
+    missed = sum(max(0, b[2] - a[2] - 1) for a, b in zip(span, span[1:])
+                 if b[0] - a[0] < 1e9 and (a, b) not in took_set)
+    gaps = [round((b[0] - a[0]) / 1e6, 1) for a, b in zip(P, P[1:]) if (a, b) not in took_set]
+    log('  vrr: longest intervals of V (ms): %s (%d late frames while the host took a vCPU left out)'
+        % (sorted(gaps)[-5:], len(took)))
     check(missed <= len(span) // 100 + 1,
           'vrr: V missed %d refreshes in %d frames with VRR on' % (missed, len(span)))
     check(max(gaps) < 500, 'vrr: V never stalled (longest interval %.1f ms)' % max(gaps))

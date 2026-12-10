@@ -26,9 +26,26 @@ mount --bind $L /usr/lib/x86_64-linux-gnu/mutter-14 || exit 2
 # fail now and then: ENODATA), copied to BUILD/kms-vm-out at the end
 export KMS_VKMS=rt KMS_VM_OUT=/tmp/kms-vm-out SHELL_UI_DIR=/tmp/kms-vm-out/shell-ui-test
 mkdir -p $KMS_VM_OUT
+# the time the host took from the vCPUs (steal, /proc/stat): "ns steal_ns"
+# whenever it grows, so frame timing checks can leave out what the host
+# did (shell_ui_test.py: host_took)
+python3 -c '
+import os, sys, time
+tick = 1e9 / os.sysconf("SC_CLK_TCK")
+last = -1
+with open(sys.argv[1], "w", buffering=1) as f:
+    while True:
+        with open("/proc/stat") as st:
+            v = int(st.readline().split()[8]) * tick
+        if v != last:
+            f.write("%d %d\n" % (time.monotonic_ns(), v))
+            last = v
+        time.sleep(0.005)
+' $KMS_VM_OUT/steal.log & STEAL=$!
 cd "$S"
 python3 src/tests/meta-dbus-runner.py --kvm -- "$@"
 rc=$?
+kill $STEAL 2>/dev/null
 rm -rf "$B/kms-vm-out" && cp -r $KMS_VM_OUT "$B/kms-vm-out"
 find "$B/kms-vm-out" -type s -delete -o -type p -delete
 echo "kms-vm: exit status $rc"

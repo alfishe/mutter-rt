@@ -1,6 +1,10 @@
 #!/bin/sh
 # The gate: timing checks of the core, each one a bug found before.
 #   check.sh MAIN_MUTTER [RATE]      (default 240 Hz; on a host under timeout)
+# The main compositor runs as in a session (session-shell.sh): its main
+# thread real time through the host's RTKit (MUTTER_RT_MAIN_REALTIME=0 for
+# A/B). Without it, other work on a busy host (load 50+) preempts it and the
+# missed refreshes are the host's, not the compositor's.
 # 1. virtual vblank, no UI: no application frame discarded (triple buffering
 #    on a virtual output split client commits), presentation feedback p99
 #    under 500 us after the vblank (a GLib ms timer was 1.2 ms late), at most
@@ -13,6 +17,7 @@ M=$1 RATE=${2:-240}
 T=$(dirname "$0")
 B=$(cd "$(dirname "$M")/.." && pwd)
 FAIL=0
+export MUTTER_RT_MAIN_REALTIME=${MUTTER_RT_MAIN_REALTIME:-1}
 verdict() { if [ "$1" = 0 ]; then echo "PASS  $2"; else echo "FAIL  $2"; FAIL=1; fi; }
 
 sh "$T/step1.sh" "$M" "$RATE" noui > "$B/check-noui.out" 2>&1
@@ -31,6 +36,10 @@ d = sorted(a - t for t, _, a in P)
 print(D, d[int(.99 * (len(d) - 1))] // 1000, missed)
 EOF
 read D P99 MISSED < "$B/check.res"
+RT="real time"
+[ "$MUTTER_RT_MAIN_REALTIME" = 1 ] || RT="not real time (MUTTER_RT_MAIN_REALTIME=$MUTTER_RT_MAIN_REALTIME)"
+grep -q "main thread not real time" "$B/step1/main.log" && RT="not real time: $(grep -m1 -o 'main thread not real time.*' "$B/step1/main.log")"
+echo "      the compositor's main thread: $RT"
 verdict $([ "$D" = 0 ] && echo 0 || echo 1) "no UI: discarded frames $D (must be 0)"
 verdict $([ "$P99" -lt 500 ] && echo 0 || echo 1) "no UI: feedback delay p99 ${P99} us (< 500)"
 verdict $([ "$MISSED" -le 3 ] && echo 0 || echo 1) "no UI: missed refreshes $MISSED in 40 s (<= 3)"

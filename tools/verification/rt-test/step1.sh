@@ -102,6 +102,11 @@ if [ -n "${GPU_BURST:-}" ]; then
   "$B/gpu-burst" "${GPU_NODE:-/dev/dri/renderD128}" "${GPU_BURST%%:*}" 42 "${GPU_BURST#*:}" \
     "$R/burst.log" > "$R/burst.out" 2>&1 & GB=$!; PIDS="$PIDS $GB"
 fi
+# a short client first: the GL driver grows its pools at the first frames
+# a process draws for a client (NVIDIA: new uncached pages, ~5 ms in the
+# main thread, one missed refresh ~0.7 s in), once per process; the
+# measured run is the steady state
+WAYLAND_DISPLAY=rt-main "$B/rt-cadence" 3 "$R/warmup.log" > /dev/null 2>&1 || true
 WAYLAND_DISPLAY=rt-main "$B/rt-cadence" 40 "$R/cadence.log" > "$R/cadence.out" & CA=$!; PIDS="$PIDS $CA"
 sig() { [ "$UI" != 0 ] && kill -$1 $UI || true; }
 sleep 12; echo "stop $(t)" >> "$R/events"; sig STOP
