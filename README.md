@@ -141,6 +141,7 @@ reproducible with `check.sh`):
 | [unreal-rdp](https://github.com/alfishe/unreal-rdp) | The RDP server for GNOME on Wayland (Linux) |
 | [unreal-rdp-client](https://github.com/alfishe/unreal-rdp-client) | The RDP client, `urdpc` (macOS, Linux, Windows) |
 | [mutter-rt](https://github.com/alfishe/mutter-rt) | Real-time GNOME compositor: GNOME Shell's JavaScript and GC can no longer cost applications a frame (Linux) |
+| [gnome-shell-rt](https://github.com/alfishe/gnome-shell-rt) | gnome-shell 46 with cheaper UI frames for mutter-rt's split session (optional; the stock shell works) |
 
 unreal-rdp runs its desktop sessions on mutter-rt and streams every frame
 the applications draw, whatever the shell is doing. urdpc shows those

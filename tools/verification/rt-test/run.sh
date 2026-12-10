@@ -11,7 +11,7 @@
 # this build (gnome-shell finds them there through its RUNPATH and its
 # compiled-in typelib directory, ahead of LD_LIBRARY_PATH/GI_TYPELIB_PATH).
 # The environment stays outside except the tests' switches (CADENCE_*,
-# UI_WRAP, CORE_WRAP, UI_OWN_MONITORS, MONITOR_SIZE, CLUTTER_DEBUG, PHASE, PLUGIN, RATE, SEED, TIMING) and
+# UI_WRAP, UI_SHELL_BUILD, CORE_WRAP, UI_OWN_MONITORS, MONITOR_SIZE, CLUTTER_DEBUG, PHASE, PLUGIN, RATE, SEED, TIMING) and
 # MUTTER_*: `CADENCE_DUMP=1 run.sh ... python3 shell_ui_test.py ...` works.
 # RT_TEST_RTPRIO=1: the container may use real-time scheduling
 # (CAP_SYS_NICE, RLIMIT_RTPRIO 99), e.g. CORE_WRAP="chrt -r 10" for a core
@@ -59,10 +59,34 @@ if [ "${1:-}" = --ui-libs ]; then
   done
   LIBS="-v $PWD/$L:/usr/lib/x86_64-linux-gnu/mutter-14:ro"
 fi
+# UI_SHELL_BUILD: a gnome-shell build directory on the host (gnome-shell-rt's
+# build/): its binary, private libraries, typelibs and resources in place of
+# the image's gnome-shell (the shell's JS is compiled into libshell). Its
+# RUNPATH's $ORIGIN is wrong behind the mounts: shell_ui_test.py adds
+# /usr/lib/gnome-shell to the UI's LD_LIBRARY_PATH.
+if [ -n "${UI_SHELL_BUILD:-}" ]; then
+  G=$(cd "$UI_SHELL_BUILD" && pwd)
+  P=/usr/lib/gnome-shell
+  D=/usr/share/gnome-shell
+  for m in src/gnome-shell:/usr/bin/gnome-shell \
+           src/libshell-14.so:$P/libshell-14.so src/st/libst-14.so:$P/libst-14.so \
+           src/libgnome-shell-menu.so:$P/libgnome-shell-menu.so \
+           subprojects/gvc/libgvc.so:$P/libgvc.so subprojects/shew/src/libshew-0.so:$P/libshew-0.so \
+           src/Shell-14.typelib:$P/Shell-14.typelib src/st/St-14.typelib:$P/St-14.typelib \
+           subprojects/gvc/Gvc-1.0.typelib:$P/Gvc-1.0.typelib \
+           subprojects/shew/src/Shew-0.typelib:$P/girepository-1.0/Shew-0.typelib \
+           data/gnome-shell-theme.gresource:$D/gnome-shell-theme.gresource \
+           data/gnome-shell-dbus-interfaces.gresource:$D/gnome-shell-dbus-interfaces.gresource \
+           data/gnome-shell-icons.gresource:$D/gnome-shell-icons.gresource \
+           data/gnome-shell-osk-layouts.gresource:$D/gnome-shell-osk-layouts.gresource; do
+    [ -e "$G/${m%%:*}" ] || { echo "UI_SHELL_BUILD: no $G/${m%%:*}" >&2; exit 2; }
+    LIBS="$LIBS -v $G/${m%%:*}:${m#*:}:ro"
+  done
+fi
 # the tests' switches (docker passes no environment of ours): the ones
 # the verification scripts read, and MUTTER_* for the core and the UI
 ENVS=""
-for v in $(env | grep -oE '^(CADENCE_[A-Z_]*|UI_WRAP|CORE_WRAP|UI_OWN_MONITORS|MONITOR_SIZE|CLUTTER_DEBUG|PHASE|PLUGIN|RATE|SEED|TIMING|LP_[A-Z_]*|MUTTER_[A-Z0-9_]*)=' | tr -d =); do
+for v in $(env | grep -oE '^(CADENCE_[A-Z_]*|UI_WRAP|UI_SHELL_BUILD|CORE_WRAP|UI_OWN_MONITORS|MONITOR_SIZE|CLUTTER_DEBUG|PHASE|PLUGIN|RATE|SEED|TIMING|LP_[A-Z_]*|MUTTER_[A-Z0-9_]*)=' | tr -d =); do
   ENVS="$ENVS -e $v"
 done
 RT=""

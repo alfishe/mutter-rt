@@ -71,6 +71,7 @@ Results in BUILD/shell-ui-test/. Exit status 1 if any check fails.
 """
 import atexit
 import bisect
+import collections
 import json
 import os
 import re
@@ -1035,6 +1036,32 @@ def ui_js_checks():
     ev('(() => { const k = %s; if (k) k.active = true; return true; })()' % UI_JS_KEEP)
 
 
+def shell_rt_checks():
+    """gnome-shell-rt's changes to the shell (a gnome-shell-rt UI, e.g.
+    UI_SHELL_BUILD; the stock shell has none: skipped). A theme node
+    transition paints its nodes once: the top bar's transitions at the
+    overview's openings and closings after the first reuse that painting."""
+    renders = re.findall(r'mutter-rt: transition render (hit|miss) (\S*)',
+                         open(os.path.join(R, 'core.log'), errors='replace').read())
+    if not renders:
+        if os.environ.get('UI_SHELL_BUILD'):
+            check(False, 'ui shell: gnome-shell-rt (UI_SHELL_BUILD) logs its transitions\' renders')
+        else:
+            log('  ui shell: the stock gnome-shell, no gnome-shell-rt checks')
+        return
+    panel = collections.Counter(k for k, node in renders if node == 'panel')
+    log('  ui shell: transition renders (hit, miss) per node: %s' %
+        sorted(collections.Counter((node, k) for k, node in renders).items()))
+    if os.environ.get('MUTTER_RT_SHELL_TRANSITION_CACHE') == '0':
+        check(panel['hit'] == 0 and panel['miss'] > 2,
+              'ui shell: the transitions\' kept renders off by their switch: top bar %s' % dict(panel))
+        return
+    # the first transition paints both of the top bar's nodes, every later
+    # one (here: one per opening and closing) takes them
+    check(panel['miss'] <= 2 and panel['hit'] >= 2,
+          'ui shell: the top bar\'s transitions reuse their nodes\' renders: %s' % dict(panel))
+
+
 # ---- KMS outputs (--kms): vkms hot plug, the core's DisplayConfig ----
 
 def vkms(*a):
@@ -1383,6 +1410,11 @@ if not os.path.realpath('/usr/lib/x86_64-linux-gnu/mutter-14/Meta-14.typelib').s
 # is wrong behind the links
 libdirs = [os.path.join(B, d) for d in ('src', 'clutter/clutter', 'cogl/cogl',
                                         'cogl/cogl-pango', 'mtk/mtk')]
+# a gnome-shell build in place of the image's (run.sh UI_SHELL_BUILD): its
+# libraries' $ORIGIN does not lead to the mounted ones
+if os.environ.get('UI_SHELL_BUILD'):
+    libdirs.append('/usr/lib/gnome-shell')
+    log('  the UI: gnome-shell from %s' % os.environ['UI_SHELL_BUILD'])
 # MONITOR_SIZE: the virtual monitors' size (e.g. 3840x2160 for the 4K UI latency)
 mon = '%s@%d' % (os.environ.get('MONITOR_SIZE', '1920x1080'), RATE)
 # UI_WRAP: e.g. "gdb -batch -ex run -ex bt --args" (core.log has the trace)
@@ -1390,6 +1422,9 @@ ui_cmd = os.environ.get('UI_WRAP', '').split() + ['env', '-u', 'WAYLAND_DISPLAY'
           'DBUS_SESSION_BUS_ADDRESS=' + UI_BUS,
           'DBUS_SYSTEM_BUS_ADDRESS=' + ENV['DBUS_SYSTEM_BUS_ADDRESS'],
           'LD_LIBRARY_PATH=' + ':'.join(libdirs),
+          # gnome-shell-rt: its theme node transitions' renders logged (shell_rt_checks)
+          'MUTTER_RT_SHELL_DEBUG=' + ','.join(filter(None, [os.environ.get('MUTTER_RT_SHELL_DEBUG'),
+                                                           'transitions'])),
           '/usr/bin/gnome-shell', '--headless', '--wayland', '--no-x11', '--unsafe-mode',
           '--wayland-display=rt-ui',
           # the shell's animations, which it turns off on software rendering
@@ -1596,6 +1631,7 @@ try:
     layers_dmabuf()
     overview_cadence()
     ui_js_checks()
+    shell_rt_checks()
 
     # ---- pointer: the core's input reaches the shell through its layer ----
     # (a remote desktop session on the core: relative motion to the top left
