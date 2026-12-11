@@ -119,6 +119,10 @@ void clutter_frame_clock_set_skip_lone_overruns (ClutterFrameClock *frame_clock,
                                                  gboolean           skip);
 
 CLUTTER_EXPORT
+void clutter_frame_clock_set_transition_estimate (ClutterFrameClock *frame_clock,
+                                                  gboolean           on);
+
+CLUTTER_EXPORT
 void clutter_frame_clock_set_cap_timeline_first_step (ClutterFrameClock *frame_clock,
                                                       gboolean           cap);
 
@@ -136,4 +140,5 @@ void clutter_frame_clock_record_flip (ClutterFrameClock *frame_clock,
                                       int64_t            flip_time_us,
                                       ClutterFrameHint   hints);
 
+CLUTTER_EXPORT
 GString * clutter_frame_clock_get_max_render_time_debug_info (ClutterFrameClock *frame_clock);

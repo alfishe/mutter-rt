@@ -528,8 +528,8 @@ def layers_dmabuf():
 # (timeouts: the UI's frames the core did not take within
 # DEFERRED_TIMEOUT_MS; with software rendering a frame of the core's
 # itself has taken that long)
-TOL_GPU = dict(frames=8, rate=0.8, inside=3, latency=2, timeouts=0)
-TOL_SW = dict(frames=4, rate=0.25, inside=8, latency=6, timeouts=2)
+TOL_GPU = dict(frames=8, rate=0.8, inside=3, latency=2, timeouts=0, closing_after_open=1)
+TOL_SW = dict(frames=4, rate=0.25, inside=8, latency=6, timeouts=2, closing_after_open=None)
 
 
 def frame_timeouts():
@@ -663,6 +663,57 @@ def overview_cadence():
     check(total and pct(total, 0.5) * 1000 <= tol['latency'] * refresh,
           'latency: half the frames shown within %d refreshes of their start (%.1f ms)' %
           (tol['latency'], pct(total, 0.5)))
+
+
+CLOSING_RUNS = int(os.environ.get('CADENCE_CLOSINGS', '12'))
+
+
+def closing_after_open():
+    """The closing of an overview left open for seconds while its windows
+    draw: the UI then draws only cheap frames (the windows' live previews)
+    and its frame clock's estimate falls within about a second; the
+    closing's first frames are the transition's heaviest. They must still
+    make the core's frames: no frame shown twice in the closing's second
+    and third intervals (MUTTER_RT_UI_TRANSITION_ESTIMATE). The first
+    interval (from the last live preview frame to the closing's first
+    frame) is only logged: hide() itself runs on the main loop before the
+    closing's first frame, whatever the frame clock does."""
+    refresh = 1e6 / RATE
+    tol = TOL_GPU if have_gpu() else TOL_SW
+    late, first = [], []
+    ev(DISPATCH_JS)
+    for i in range(CLOSING_RUNS):
+        ev('Main.overview.show()')
+        if not converge('overview open (left open %d)' % i, 10, lambda c, u: u['overview']):
+            return
+        # the estimate's long-term max halves its excess every second
+        time.sleep(3)
+        t0 = time.monotonic() * 1e6
+        ev('Main.overview.hide()')
+        time.sleep(1.2)
+        converge('overview closed (left open %d)' % i, 10, lambda c, u: not u['overview'])
+        a = animation([f for f in shown() if f[0] > t0])
+        d = ev('(() => { const r = global._rtDispatch; global._rtDispatch = []; return r; })()') or []
+        dp = ev('(() => { const r = global._rtPhases; global._rtPhases = []; return r; })()') or []
+        if os.environ.get('CADENCE_DUMP') == '1':
+            with open(os.path.join(R, 'cadence-closing%d.json' % i), 'w') as f:
+                json.dump(dict(t0=t0, starts=d, phases=dp, shown=painted_too(t0)), f)
+        iv = [round((y - x) / 1000, 1) for x, y in zip([f[0] for f in a], [f[0] for f in a[1:]])]
+        late.append(len([x for x in iv[1:3] if x * 1000 >= 1.5 * refresh]))
+        first.append(int(bool(iv) and iv[0] * 1000 >= 1.5 * refresh))
+        log('  closing after 3 s open %d: first intervals (ms) %s' % (i, iv[:6]))
+    ev('global._rtDispatchIds.forEach(id => global.stage.disconnect(id)); true')
+    log('  closings after 3 s open: the first interval doubled in %d of %d (hide() itself)'
+        % (sum(first), len(first)))
+    if tol['closing_after_open'] is None:
+        # software rendering: every closing frame takes 40-60 ms, none
+        # makes the refresh; shown, not checked
+        log('  info: closings after 3 s open (no GPU): %d frames shown twice in their second and '
+            'third intervals (%s)' % (sum(late), late))
+        return
+    check(sum(late) <= tol['closing_after_open'],
+          'cadence: closings of an overview left open 3 s make the core\'s frames: %d frames shown '
+          'twice in their second and third intervals (%s)' % (sum(late), late))
 
 
 UI_JS_EXT = "Main.extensionManager.lookup('%s')" % UI_JS_UUID
@@ -1630,6 +1681,7 @@ try:
     converge('overview closed', 10, lambda c, u: not u['overview'])
     layers_dmabuf()
     overview_cadence()
+    closing_after_open()
     ui_js_checks()
     shell_rt_checks()
 

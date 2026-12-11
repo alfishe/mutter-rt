@@ -558,6 +558,28 @@ ui_skip_lone_overruns (void)
 }
 
 /*
+ * A transition's first frames (after a timeline is added) start by the
+ * longest such frames of the last 30 s, not the ordinary estimate, which
+ * the cheap live preview frames of an overview left open bring down within
+ * a second: its closing's first frames (9-12 ms at 4K) then missed the
+ * core's frame (clutter_frame_clock_set_transition_estimate). Serial
+ * frames only: pipelined (144 Hz) a transition frame's update includes the
+ * wait for the core (p50 10.6 ms at 144 Hz), so the transitions' max sits
+ * at the two-refresh cap and gained nothing (closings' 2nd and 3rd
+ * intervals doubled 6 in 48 on, 14 in 96 off).
+ * MUTTER_RT_UI_TRANSITION_ESTIMATE=0: the ordinary estimate (A/B).
+ */
+static gboolean
+ui_transition_estimate (void)
+{
+  static int on = -1;
+
+  if (on < 0)
+    on = g_strcmp0 (g_getenv ("MUTTER_RT_UI_TRANSITION_ESTIMATE"), "0") != 0;
+  return on;
+}
+
+/*
  * The overview's opening builds it in its first frame (28-42 ms at 60 Hz,
  * offscreens for icons' shadows and the like): its animations, started in
  * that frame, jumped two or three refreshes into their course at the second.
@@ -583,6 +605,7 @@ meta_stage_view_defer_fake_swap (MetaStageView *view,
     meta_stage_view_get_instance_private (view);
   NotifyPresentedClosure *closure;
   int64_t now_us = g_get_monotonic_time ();
+  gboolean pipelined;
 
   closure = g_new0 (NotifyPresentedClosure, 1);
   closure->view = clutter_view;
@@ -597,15 +620,18 @@ meta_stage_view_defer_fake_swap (MetaStageView *view,
     .has_valid_gpu_rendering_duration = TRUE,
     .gpu_rendering_duration_ns = 0,
   };
+  pipelined = ui_pipeline_allowed (closure->frame_info.refresh_rate);
   clutter_frame_clock_set_triple_buffering_allowed (
-    clutter_stage_view_get_frame_clock (clutter_view),
-    ui_pipeline_allowed (closure->frame_info.refresh_rate));
+    clutter_stage_view_get_frame_clock (clutter_view), pipelined);
   clutter_frame_clock_set_skip_lone_overruns (
     clutter_stage_view_get_frame_clock (clutter_view),
     ui_skip_lone_overruns ());
   clutter_frame_clock_set_cap_timeline_first_step (
     clutter_stage_view_get_frame_clock (clutter_view),
     ui_cap_timeline_first_step ());
+  clutter_frame_clock_set_transition_estimate (
+    clutter_stage_view_get_frame_clock (clutter_view),
+    ui_transition_estimate () && !pipelined);
   closure->deferred_us = now_us;
   g_queue_push_tail (&priv->deferred_queue, closure);
   if (!priv->deferred_timeout_id)

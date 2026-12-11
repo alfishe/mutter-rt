@@ -28,6 +28,10 @@
 
 #include "clutter/clutter-debug.h"
 #include "clutter/clutter-frame-clock-estimate.h"
+
+/* the frames after a timeline is added that count as its first */
+#define CLUTTER_FRAME_CLOCK_TRANSITION_FRAMES 2
+#define CLUTTER_FRAME_CLOCK_TRANSITION_WINDOW_US (30 * G_USEC_PER_SEC)
 #include "clutter/clutter-frame-private.h"
 #include "clutter/clutter-main.h"
 #include "clutter/clutter-private.h"
@@ -103,6 +107,13 @@ struct _ClutterFrameClock
    * (clutter_frame_clock_set_skip_lone_overruns) */
   gboolean skip_lone_overruns;
   gboolean last_update_overran;
+  /* a transition's first frames start by the longest of the recent ones
+   * (clutter_frame_clock_set_transition_estimate) */
+  gboolean transition_estimate;
+  int transition_frames_left;
+  gboolean last_dispatch_transition;
+  gboolean prev_last_dispatch_transition;
+  ClutterTransitionUpdates transition_updates;
   /* the first step of its timelines is at most a refresh
    * (clutter_frame_clock_set_cap_timeline_first_step) */
   gboolean cap_timeline_first_step;
@@ -203,6 +214,22 @@ clutter_frame_clock_add_timeline (ClutterFrameClock *frame_clock,
   is_first = !frame_clock->timelines;
 
   frame_clock->timelines = g_list_prepend (frame_clock->timelines, timeline);
+
+  if (frame_clock->transition_estimate)
+    {
+      /* the next frames start a transition: scheduled already by the
+       * ordinary estimate (a redraw asked for before the timeline), they
+       * are scheduled again by the transitions' one */
+      frame_clock->transition_frames_left = CLUTTER_FRAME_CLOCK_TRANSITION_FRAMES;
+      if (frame_clock->state == CLUTTER_FRAME_CLOCK_STATE_SCHEDULED &&
+          frame_clock->mode == CLUTTER_FRAME_CLOCK_MODE_FIXED &&
+          frame_clock->inhibit_count == 0)
+        {
+          frame_clock->state = CLUTTER_FRAME_CLOCK_STATE_IDLE;
+          clutter_frame_clock_schedule_update (frame_clock);
+          return;
+        }
+    }
 
   if (is_first)
     clutter_frame_clock_schedule_update (frame_clock);
@@ -405,6 +432,7 @@ clutter_frame_clock_notify_presented (ClutterFrameClock *frame_clock,
       int64_t dispatch_to_swap_us, swap_to_rendering_done_us, swap_to_flip_us;
       int64_t update_us, budget_us;
       int64_t dispatch_time_us = 0, flip_time_us = 0;
+      gboolean transition = FALSE;
 
       switch (frame_clock->state)
         {
@@ -419,10 +447,12 @@ clutter_frame_clock_notify_presented (ClutterFrameClock *frame_clock,
         case CLUTTER_FRAME_CLOCK_STATE_DISPATCHED_ONE_AND_SCHEDULED_NOW:
           dispatch_time_us = frame_clock->last_dispatch_time_us;
           flip_time_us = frame_clock->last_flip_time_us;
+          transition = frame_clock->last_dispatch_transition;
           break;
         case CLUTTER_FRAME_CLOCK_STATE_DISPATCHED_TWO:
           dispatch_time_us = frame_clock->prev_last_dispatch_time_us;
           flip_time_us = frame_clock->prev_last_flip_time_us;
+          transition = frame_clock->prev_last_dispatch_transition;
           break;
         }
 
@@ -467,6 +497,14 @@ clutter_frame_clock_notify_presented (ClutterFrameClock *frame_clock,
                       update_us, budget_us);
 
       maybe_update_longterm_max_duration_us (frame_clock, frame_info);
+
+      if (transition && frame_clock->transition_estimate)
+        {
+          clutter_transition_updates_add (&frame_clock->transition_updates,
+                                          g_get_monotonic_time (),
+                                          MIN (update_us, 2 * frame_clock->refresh_interval_us));
+          CLUTTER_NOTE (FRAME_TIMINGS, "transition frame: update %ld µs", update_us);
+        }
 
       frame_clock->got_measurements_last_frame = TRUE;
       frame_clock->ever_got_measurements = TRUE;
@@ -571,7 +609,14 @@ clutter_frame_clock_compute_max_render_time_us (ClutterFrameClock *frame_clock,
    */
   *max_render_time_us =
     MAX (frame_clock->longterm_max_update_duration_us,
-         frame_clock->shortterm_max_update_duration_us) +
+         frame_clock->shortterm_max_update_duration_us);
+  if (frame_clock->transition_estimate && frame_clock->transition_frames_left > 0)
+    *max_render_time_us =
+      MAX (*max_render_time_us,
+           clutter_transition_updates_max (&frame_clock->transition_updates,
+                                           g_get_monotonic_time (),
+                                           CLUTTER_FRAME_CLOCK_TRANSITION_WINDOW_US));
+  *max_render_time_us +=
     frame_clock->vblank_duration_us +
     clutter_max_render_time_constant_us;
 
@@ -1190,6 +1235,10 @@ clutter_frame_clock_dispatch (ClutterFrameClock *frame_clock,
 
   frame_clock->prev_last_dispatch_time_us = frame_clock->last_dispatch_time_us;
   frame_clock->last_dispatch_time_us = time_us;
+  frame_clock->prev_last_dispatch_transition = frame_clock->last_dispatch_transition;
+  frame_clock->last_dispatch_transition = frame_clock->transition_frames_left > 0;
+  if (frame_clock->transition_frames_left > 0)
+    frame_clock->transition_frames_left--;
   g_source_set_ready_time (frame_clock->source, -1);
 
   switch (frame_clock->state)
@@ -1562,6 +1611,23 @@ clutter_frame_clock_set_skip_lone_overruns (ClutterFrameClock *frame_clock,
                                             gboolean           skip)
 {
   frame_clock->skip_lone_overruns = skip;
+}
+
+/*
+ * mutter-rt: the first CLUTTER_FRAME_CLOCK_TRANSITION_FRAMES frames after a
+ * timeline is added start by the longest such frame of the last
+ * CLUTTER_FRAME_CLOCK_TRANSITION_WINDOW_US, when that is longer than the
+ * ordinary estimate (clutter-frame-clock-estimate.h). For the UI's views:
+ * the overview left open draws only cheap frames, its closing's first
+ * frames were shown a frame late.
+ */
+void
+clutter_frame_clock_set_transition_estimate (ClutterFrameClock *frame_clock,
+                                             gboolean           on)
+{
+  frame_clock->transition_estimate = on;
+  if (!on)
+    frame_clock->transition_frames_left = 0;
 }
 
 /*
