@@ -680,7 +680,7 @@ def closing_after_open():
     closing's first frame, whatever the frame clock does."""
     refresh = 1e6 / RATE
     tol = TOL_GPU if have_gpu() else TOL_SW
-    late, first = [], []
+    late, first, hide_ms = [], [], []
     ev(DISPATCH_JS)
     for i in range(CLOSING_RUNS):
         ev('Main.overview.show()')
@@ -689,7 +689,11 @@ def closing_after_open():
         # the estimate's long-term max halves its excess every second
         time.sleep(3)
         t0 = time.monotonic() * 1e6
-        ev('Main.overview.hide()')
+        # hide() itself, timed in the shell (it runs on the UI's main loop
+        # before the closing's first frame)
+        hw = ev('(() => { const G = imports.gi.GLib, a = G.get_monotonic_time();'
+                ' Main.overview.hide(); return [a, G.get_monotonic_time()]; })()') or [0, 0]
+        hide_ms.append(round((hw[1] - hw[0]) / 1000, 1))
         time.sleep(1.2)
         converge('overview closed (left open %d)' % i, 10, lambda c, u: not u['overview'])
         a = animation([f for f in shown() if f[0] > t0])
@@ -697,14 +701,14 @@ def closing_after_open():
         dp = ev('(() => { const r = global._rtPhases; global._rtPhases = []; return r; })()') or []
         if os.environ.get('CADENCE_DUMP') == '1':
             with open(os.path.join(R, 'cadence-closing%d.json' % i), 'w') as f:
-                json.dump(dict(t0=t0, starts=d, phases=dp, shown=painted_too(t0)), f)
+                json.dump(dict(t0=t0, hide=hw, starts=d, phases=dp, shown=painted_too(t0)), f)
         iv = [round((y - x) / 1000, 1) for x, y in zip([f[0] for f in a], [f[0] for f in a[1:]])]
         late.append(len([x for x in iv[1:3] if x * 1000 >= 1.5 * refresh]))
         first.append(int(bool(iv) and iv[0] * 1000 >= 1.5 * refresh))
         log('  closing after 3 s open %d: first intervals (ms) %s' % (i, iv[:6]))
     ev('global._rtDispatchIds.forEach(id => global.stage.disconnect(id)); true')
-    log('  closings after 3 s open: the first interval doubled in %d of %d (hide() itself)'
-        % (sum(first), len(first)))
+    log('  closings after 3 s open: the first interval doubled in %d of %d; hide() itself took '
+        '(ms) %s' % (sum(first), len(first), sorted(hide_ms)))
     if tol['closing_after_open'] is None:
         # software rendering: every closing frame takes 40-60 ms, none
         # makes the refresh; shown, not checked
@@ -1100,6 +1104,8 @@ def shell_rt_checks():
         else:
             log('  ui shell: the stock gnome-shell, no gnome-shell-rt checks')
         return
+    restyle_skip_check()
+    label_skip_check()
     panel = collections.Counter(k for k, node in renders if node == 'panel')
     log('  ui shell: transition renders (hit, miss) per node: %s' %
         sorted(collections.Counter((node, k) for k, node in renders).items()))
@@ -1111,6 +1117,112 @@ def shell_rt_checks():
     # one (here: one per opening and closing) takes them
     check(panel['miss'] <= 2 and panel['hit'] >= 2,
           'ui shell: the top bar\'s transitions reuse their nodes\' renders: %s' % dict(panel))
+
+
+# a parent with a child under a stylesheet of the test's: style-changed of
+# the child counted for pseudo classes toggled on the parent; the child's
+# color read back where a selector names the pseudo class above it; a second
+# stylesheet loaded after the first changes (the selector index dropped)
+RESTYLE_JS = r'''
+(() => {
+  const St = imports.gi.St, Gio = imports.gi.Gio;
+  const theme = St.ThemeContext.get_for_stage(global.stage).get_theme();
+  const f1 = Gio.File.new_for_path('%s/restyle-1.css'), f2 = Gio.File.new_for_path('%s/restyle-2.css');
+  theme.load_stylesheet(f1);
+  const parent = new St.BoxLayout({style_class: 'rt-restyle-parent'});
+  const child = new St.Label({style_class: 'rt-restyle-child', text: 'x'});
+  parent.add_child(child);
+  Main.uiGroup.add_child(parent);
+  child.get_theme_node();
+  let n = 0;
+  child.connect('style-changed', () => n++);
+  const col = () => { const c = child.get_theme_node().get_foreground_color(); return [c.red, c.green, c.blue].join(','); };
+  const r = {};
+  const toggle = (p, cls) => { n = 0; cls ? parent.add_style_class_name(p) : parent.add_style_pseudo_class(p);
+    cls ? parent.remove_style_class_name(p) : parent.remove_style_pseudo_class(p); return n; };
+  r.unused = toggle('rtunused', false);
+  r.other = toggle('rty', false);
+  r.unusedClass = toggle('rt-unused-class', true);
+  n = 0; parent.add_style_pseudo_class('rtx'); r.used = n; r.red = col();
+  parent.remove_style_pseudo_class('rtx'); r.back = col();
+  theme.load_stylesheet(f2);
+  parent.add_style_pseudo_class('rtz'); r.blue = col();
+  parent.destroy();
+  theme.unload_stylesheet(f1);
+  theme.unload_stylesheet(f2);
+  return JSON.stringify(r);
+})()
+'''
+
+
+def restyle_skip_check():
+    """gnome-shell-rt: a pseudo class or class that no selector can tell on
+    a widget restyles nothing (the dock's container losing :overview at the
+    overview's closing restyled its 165 widgets); one a selector names above
+    a widget restyles it."""
+    with open(os.path.join(R, 'restyle-1.css'), 'w') as f:
+        f.write('.rt-restyle-parent:rtx .rt-restyle-child { color: rgb(255, 0, 0); }\n'
+                '#rt-restyle-other:rty .rt-restyle-child { color: rgb(0, 255, 0); }\n')
+    with open(os.path.join(R, 'restyle-2.css'), 'w') as f:
+        f.write('.rt-restyle-parent:rtz .rt-restyle-child { color: rgb(0, 0, 255); }\n')
+    r = json.loads(ev(RESTYLE_JS % (R, R)) or '{}')
+    log('  ui shell: restyles of the child per toggle on its parent: %s' % r)
+    styled = (r.get('red') == '255,0,0' and r.get('back') not in (None, '255,0,0') and
+              r.get('blue') == '0,0,255' and r.get('used', 0) > 0)
+    check(styled, 'ui shell: a pseudo class a selector names above a widget restyles it, from a '
+          'stylesheet loaded later too (red %s, back %s, blue %s)' % (r.get('red'), r.get('back'), r.get('blue')))
+    skipped = [r.get(k) for k in ('unused', 'other', 'unusedClass')]
+    if os.environ.get('MUTTER_RT_SHELL_RESTYLE_SKIP') == '0':
+        check(all(x and x > 0 for x in skipped),
+              'ui shell: every pseudo class and class change restyles with the skip off: %s' % skipped)
+        return
+    check(skipped == [0, 0, 0],
+          'ui shell: pseudo classes and classes no selector can tell on a widget restyle nothing '
+          '(unused, selected on another element only, unused class): %s' % skipped)
+
+
+LABEL_JS = r'''(() => {
+  const items = [];
+  const walk = a => { if (a.label && typeof a.hideLabel === 'function') items.push(a);
+                      for (const c of a.get_children()) walk(c); };
+  walk(Main.overview.dash);
+  const eases = items.map(() => 0);
+  items.forEach((it, i) => { it.label.ease = function (...a) {
+    eases[i]++; return Object.getPrototypeOf(this).ease.apply(this, a); }; });
+  const shown = items.findIndex(it => it._labelText);
+  if (shown >= 0) items[shown].showLabel();
+  const visible = items.map(it => it.label.visible);
+  eases.fill(0);
+  Main.overview.hide();
+  items.forEach(it => delete it.label.ease);
+  global._rtLabelShown = shown >= 0 ? items[shown].label : null;
+  return JSON.stringify({n: items.length, shown, visible, eases});
+})()'''
+
+
+def label_skip_check():
+    """gnome-shell-rt: at the overview's closing every dash item hides its
+    label ('hiding'); a hidden label is not eased out again, a shown one
+    is."""
+    ev('Main.overview.show()')
+    converge('overview open (dash labels)', 10, lambda c, u: u['overview'])
+    time.sleep(1)
+    r = json.loads(ev(LABEL_JS) or '{}')
+    converge('overview closed (dash labels)', 10, lambda c, u: not u['overview'])
+    time.sleep(0.5)
+    gone = ev('global._rtLabelShown ? !global._rtLabelShown.visible : null')
+    log('  ui shell: dash labels at the closing: %s, the shown one hidden after: %s' % (r, gone))
+    eases, shown = r.get('eases', []), r.get('shown', -1)
+    check(len(eases) > 1 and shown >= 0 and r['visible'][shown] and eases[shown] == 1 and gone is True,
+          'ui shell: a shown dash label eases out at the closing and ends hidden (%s items, shown %s)'
+          % (len(eases), shown))
+    others = [e for i, e in enumerate(eases) if i != shown]
+    if os.environ.get('MUTTER_RT_SHELL_LABEL_SKIP') == '0':
+        check(others and all(e == 1 for e in others),
+              'ui shell: every hidden dash label eases at the closing with the skip off: %s' % others)
+        return
+    check(others and not any(others),
+          'ui shell: hidden dash labels are not eased at the closing: %s' % others)
 
 
 # ---- KMS outputs (--kms): vkms hot plug, the core's DisplayConfig ----
