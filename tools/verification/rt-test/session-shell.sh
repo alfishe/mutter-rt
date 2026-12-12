@@ -57,7 +57,14 @@ shift
 # mutter-rt's changes to the shell's JS for the UI (data/rt-ui-shell): its
 # extension as a mode extension, from a data directory of the session's;
 # MUTTER_RT_UI_JS=0: none, the shell as it is
-UI_ENV= UI_MODE=$MODE
+UI_ENV= UI_MODE=$MODE D=
+# the session's data directory goes with it (a killed wrapper's: the
+# debug-runs cleanup)
+drop_data() {
+  case $D in
+    */mutter-rt-ui-data-?*) rm -rf -- "$D" ;;
+  esac
+}
 if [ "${MUTTER_RT_UI_JS:-1}" != 0 ]; then
   D=${XDG_RUNTIME_DIR:-/tmp}/mutter-rt-ui-data-$NAME
   if UI_MODE=$(python3 "$T/../../../data/rt-ui-shell/rt-ui-shell-data.py" "$MODE" "$D"); then
@@ -86,6 +93,7 @@ MUTTER_RT_APP_WAYLAND_DISPLAY=$NAME $UI_ENV $SHELL_BIN --headless --wayland --no
   if [ "$(ps -o pgid= -p $$ | tr -d ' ')" = "$$" ]; then
     trap '' TERM; kill -TERM -$$ 2>/dev/null
   fi
+  drop_data
   exit $STATUS
 fi
 
@@ -136,4 +144,5 @@ wait $MAIN
 STATUS=$?
 stop
 wait
+drop_data
 exit $STATUS

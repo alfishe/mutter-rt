@@ -277,6 +277,12 @@ meta_stack_raise (MetaStack  *stack,
   int max_stack_position = window->stack_position;
   MetaWorkspace *workspace;
 
+  /* not in the stack yet (made fullscreen before it was shown: a client's
+   * xdg_toplevel.set_fullscreen before its first commit): it goes on top
+   * of its layer when it is added */
+  if (window->stack_position < 0)
+    return;
+
   stack_ensure_sorted (stack);
 
   workspace = meta_window_get_workspace (window);
@@ -305,6 +311,12 @@ meta_stack_lower (MetaStack  *stack,
   GList *l;
   int min_stack_position = window->stack_position;
   MetaWorkspace *workspace;
+
+  /* not in the stack yet (made fullscreen before it was shown: a client's
+   * xdg_toplevel.set_fullscreen before its first commit): it goes on top
+   * of its layer when it is added */
+  if (window->stack_position < 0)
+    return;
 
   stack_ensure_sorted (stack);
 

@@ -350,6 +350,23 @@ cogl_framebuffer_transform (CoglFramebuffer         *framebuffer,
                             const graphene_matrix_t *matrix);
 
 /**
+ * cogl_framebuffer_get_window_rectangle: (skip)
+ *
+ * mutter-rt: where a rectangle of the current model-view lands in window
+ * coordinates, and the bounds of the rectangle clips (not the region ones).
+ *
+ * Returns: %FALSE when the rectangle does not stay axis aligned.
+ */
+COGL_EXPORT gboolean
+cogl_framebuffer_get_window_rectangle (CoglFramebuffer *framebuffer,
+                                       float            x_1,
+                                       float            y_1,
+                                       float            x_2,
+                                       float            y_2,
+                                       float           *out,
+                                       int             *clip);
+
+/**
  * cogl_framebuffer_get_modelview_matrix:
  * @framebuffer: A #CoglFramebuffer pointer
  * @matrix: (out): return location for the model-view matrix

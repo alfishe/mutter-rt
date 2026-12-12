@@ -9,6 +9,9 @@
 #   mirror     tools/verification/mirror (container)
 #   monitor index  shell-ui --monitor-index: a mirror on a monitor the UI
 #              does not have (a KMS unplug's order, made certain)
+#   clones     shell-ui --clones: window clones drawn by the core, the same
+#              pixels as the UI's, and live while the UI is stopped; and
+#              the whole shell-ui run with the UI drawing them (ui clones)
 #   shell-ui   tools/verification/shell-ui with the GPU (SHELL_UI_RUNS
 #              times, 3), without it (software rendering, wider
 #              tolerances), on the release build, and at 144 Hz (the UI's
@@ -20,6 +23,8 @@
 #   shm copy   tools/verification/rt-test/shm_copy_test.py (host)
 #   resize     tools/verification/rt-test/resize_test.py (host): a window
 #              resized every frame next to one drawing every refresh
+#   session-shell  tools/verification/rt-test/session_shell_test.sh (host):
+#              a session stopped leaves no data directory, no process
 #   rttime     tools/verification/rt-test/rttime_test.sh (host)
 #
 # Run from anywhere on the test host (a GPU, docker, the builds configured:
@@ -63,6 +68,12 @@ step "shell-ui monitor index"
 timeout 600 $RT --ui-libs python3 $SUI build-ct/src/mutter --monitor-index > "$G/shell-ui-monidx.log" 2>&1
 sum "$G/shell-ui-monidx.log"
 
+step "shell-ui clones"
+$RT sh tools/verification/rt-test/build-cadence.sh build-ct > "$G/tools-ct.log" 2>&1 ||
+  echo "FAIL build of the test clients (build-ct)"
+timeout 600 $RT --gpu --ui-libs python3 $SUI build-ct/src/mutter --clones > "$G/shell-ui-clones.log" 2>&1
+sum "$G/shell-ui-clones.log"
+
 i=1
 while [ $i -le "${SHELL_UI_RUNS:-3}" ]; do
   step "shell-ui gpu $i"
@@ -70,6 +81,15 @@ while [ $i -le "${SHELL_UI_RUNS:-3}" ]; do
   sum "$G/shell-ui-gpu$i.log"
   i=$((i + 1))
 done
+# the UI drawing window clones (MUTTER_RT_UI_CORE_CLONES=0, the A/B arm):
+# gated on all but the cadence, which live previews drawn by the UI miss
+step "shell-ui gpu ui clones (gate: all but cadence)"
+MUTTER_RT_UI_CORE_CLONES=0 timeout 1200 $RT --gpu --ui-libs python3 $SUI build-ct/src/mutter \
+  > "$G/shell-ui-uiclones.log" 2>&1
+grep -aE "^FAIL" "$G/shell-ui-uiclones.log" | grep -a "cadence" | sed 's/^FAIL/info/'
+grep -aE "^FAIL" "$G/shell-ui-uiclones.log" | grep -av "cadence"
+grep -aqE "^(PASS|FAIL).*no criticals" "$G/shell-ui-uiclones.log" ||
+  echo "FAIL shell-ui ui clones: the run did not reach its end"
 step "shell-ui no gpu"
 timeout 1500 $RT --ui-libs python3 $SUI build-ct/src/mutter > "$G/shell-ui-sw.log" 2>&1
 sum "$G/shell-ui-sw.log"
@@ -115,6 +135,9 @@ sum "$G/shm.log"
 step "resize (host)"
 timeout 300 python3 tools/verification/rt-test/resize_test.py build-o2 > "$G/resize.log" 2>&1
 sum "$G/resize.log"
+step "session-shell (host)"
+TMPDIR=$G timeout 300 sh tools/verification/rt-test/session_shell_test.sh build-o2 > "$G/session-shell.log" 2>&1
+sum "$G/session-shell.log"
 step "rttime (host)"
 timeout 300 sh tools/verification/rt-test/rttime_test.sh build-o2 > "$G/rttime.log" 2>&1
 sum "$G/rttime.log"

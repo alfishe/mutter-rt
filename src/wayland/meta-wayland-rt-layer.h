@@ -40,4 +40,8 @@ gboolean meta_wayland_rt_layer_assign (MetaWaylandSurface  *surface,
                                        MetaRtLayerPosition  position);
 
 MetaRtLayerPosition meta_wayland_rt_layer_get_position (MetaWaylandRtLayer *layer);
+
+void meta_wayland_rt_layer_set_clones (MetaWaylandRtLayer *layer,
+                                       const int32_t      *values,
+                                       int                 n);
 MetaLogicalMonitor * meta_wayland_rt_layer_get_logical_monitor (MetaWaylandRtLayer *layer);

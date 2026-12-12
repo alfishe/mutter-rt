@@ -181,6 +181,20 @@
     <description summary="the layer role of a UI surface"/>
 
     <request name="destroy" type="destructor"/>
+
+    <request name="set_clones">
+      <description summary="window clones the core draws under the layer">
+        Applied with the surface's next commit, replacing the ones before.
+        Per clone nine int32: the window's id; where the window's buffer
+        goes in the layer's buffer, x1, y1, x2, y2 (24.8 fixed point, the
+        whole buffer mapped onto the rectangle); a clip, x1, y1, x2, y2
+        (whole pixels). The core draws each window's current buffer there,
+        below the layer, unpremultiplied and opaque where it is not fully
+        transparent: the UI leaves the clone's place to it (its pixels there
+        are what is under the clone times one minus the clone's alpha).
+      </description>
+      <arg name="clones" type="array"/>
+    </request>
   </interface>
 
   <interface name="mutter_rt_mirror_v1" version="1">

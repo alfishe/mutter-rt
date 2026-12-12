@@ -251,15 +251,23 @@ def fifo_writer(path):
 
 
 def oracle(what):
-    """A new client's whole state equals the state the UI built."""
+    """A new client's whole state equals the state the UI built (within 2 s:
+    a change between the dump and the read reaches the UI a batch later;
+    a real difference stays)."""
     out = os.path.join(R, 'oracle.out')
     # settle: the UI's last batch has to be the core's current state
     time.sleep(0.3)
-    subprocess.run([os.path.join(B, 'rt-mirror-dump'), '-1', '-', out],
-                   env=ENV, timeout=10)
-    whole = strip(last(out))
-    built = strip(last())
-    ok = whole is not None and whole == built
+    end = time.monotonic() + 2
+    while True:
+        subprocess.run([os.path.join(B, 'rt-mirror-dump'), '-1', '-', out],
+                       env=ENV, timeout=10)
+        whole = strip(last(out))
+        time.sleep(0.05)
+        built = strip(last())
+        ok = whole is not None and whole == built
+        if ok or time.monotonic() > end:
+            break
+        time.sleep(0.2)
     if not ok:
         for k in ('M', 'K', 'S', 'F'):
             if whole and built and whole[k] != built[k]:
@@ -438,6 +446,10 @@ try:
           % (covering(s) if s else None))
     for p in extra:
         p.terminate()
+    # gone before the oracle: one still exiting under load was removed
+    # between the whole state's dump and the built state's read
+    for p in extra:
+        p.wait(10)
     log('storm: %d requests in %.1f s' % (STORM, time.monotonic() - t0))
     time.sleep(1)
     oracle('the storm')

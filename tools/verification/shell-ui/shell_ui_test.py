@@ -59,6 +59,15 @@ The UI is on the session's bus, as in a session (session-shell.sh): the
 shell's services (org.gnome.Shell, portals) answer the applications there,
 which otherwise wait for D-Bus timeouts before mapping a window (bus check).
 
+  clones     (--clones, alone) window clones drawn by the core
+             (MUTTER_RT_UI_CORE_CLONES): the core's own frames
+             (MUTTER_RT_CORE_FRAME_DUMP) of the overview over a known picture
+             (shm-pattern) are the same, but for rounding, with the core
+             drawing the clones and with the UI drawing them (the UI
+             restarted in between); with the UI stopped (SIGSTOP) a clone of
+             a window that keeps drawing (rt-cadence) changes in the core's
+             frames only when the core draws it
+
 Options: --rate HZ (the virtual monitors' refresh); --kms (the core on the
 machine's KMS outputs, in the kms-vm VM: tools/verification/kms-vm/vm.sh),
 which adds mode changes and hot plug checks; --vrr (with --kms: VRR through
@@ -74,6 +83,7 @@ import bisect
 import collections
 import json
 import os
+import shlex
 import re
 import shutil
 import signal
@@ -97,6 +107,8 @@ VRR = '--vrr' in ARGS
 # two, a window moved to the second. On a KMS unplug the UI's monitors change
 # before the windows' indices; that order is a race there, here it is fixed.
 MONITOR_INDEX = '--monitor-index' in ARGS
+# --clones: only the check of window clones drawn by the core
+CLONES = '--clones' in ARGS
 B = os.path.dirname(os.path.dirname(M))
 # SHELL_UI_DIR: the results elsewhere (kms-vm: the guest's tmpfs, the
 # build dir there is on 9p)
@@ -421,6 +433,178 @@ def wait_shell(timeout=60):
             return True
         time.sleep(0.2)
     return False
+
+
+# ---- window clones drawn by the core (--clones) ----
+
+def read_ppm(path):
+    """(width, height, view x and y, RGB bytes) of a core frame dump."""
+    data = open(path, 'rb').read()
+    view = re.search(rb'# view (-?\d+) (-?\d+)', data)
+    fields, pos = [], 0
+    while len(fields) < 4:
+        while data[pos:pos + 1].isspace():
+            pos += 1
+        if data[pos:pos + 1] == b'#':
+            pos = data.index(b'\n', pos) + 1
+            continue
+        end = pos
+        while not data[end:end + 1].isspace():
+            end += 1
+        fields.append(data[pos:end])
+        pos = end
+    w, h = int(fields[1]), int(fields[2])
+    return w, h, (int(view.group(1)), int(view.group(2))), data[pos + 1:pos + 1 + w * h * 3]
+
+
+def core_frame(redraw=True):
+    """The core's next frame of the monitor at 0, 0 (MUTTER_RT_CORE_FRAME_DUMP):
+    (width, height, RGB bytes) or None. REDRAW: the UI redraws (else the
+    core paints only for its windows)."""
+    for attempt in range(5):
+        before = set(os.listdir(CLONES_DUMP))
+        open(os.path.join(CLONES_DUMP, 'request'), 'w').close()
+        if redraw:
+            ev('global.stage.queue_redraw()')
+        end = time.monotonic() + 5
+        while time.monotonic() < end:
+            new = [f for f in set(os.listdir(CLONES_DUMP)) - before
+                   if f.startswith('frame-') and f.endswith('.ppm')]
+            if new:
+                w, h, view, px = read_ppm(os.path.join(CLONES_DUMP, new[0]))
+                if view == (0, 0):
+                    return w, h, px
+                break
+            time.sleep(0.02)
+    return None
+
+
+def frames_differ(a, b, tol, skip_top=0):
+    """Pixels of frames A and B (core_frame) more than TOL apart in a channel,
+    rows from SKIP_TOP on: (count, bounding box or None)."""
+    w, h, pa = a
+    pb = b[2]
+    n, box = 0, None
+    for y in range(skip_top, h):
+        ra, rb = pa[y * w * 3:(y + 1) * w * 3], pb[y * w * 3:(y + 1) * w * 3]
+        if ra == rb:
+            continue
+        for x in range(w):
+            if max(abs(ra[3 * x + i] - rb[3 * x + i]) for i in range(3)) > tol:
+                n += 1
+                box = [x, y, x, y] if not box else [min(box[0], x), min(box[1], y),
+                                                     max(box[2], x), max(box[3], y)]
+    return n, box
+
+
+def restart_ui(core_clones):
+    """A new UI with MUTTER_RT_UI_CORE_CLONES=CORE_CLONES (the core starts
+    it again once killed)."""
+    open(CLONES_FLAG, 'w').write(core_clones)
+    said_before = clones_said()
+    old = ui_pids()[-1]
+    os.kill(old, signal.SIGKILL)
+    end = time.monotonic() + 30
+    while time.monotonic() < end and ui_pids()[-1] == old:
+        time.sleep(0.2)
+    _shell.clear()
+    UI_STARTS[0] = len(ui_pids())
+    ok = ui_pids()[-1] != old and wait_shell(90)
+    said = clones_said() - said_before
+    ev('Main.messageTray.bannerBlocked = true')
+    return check(ok and said == (core_clones == '1'),
+                 'clones: a new UI with MUTTER_RT_UI_CORE_CLONES=%s (it said it draws them: %d)' %
+                 (core_clones, said))
+
+
+def clones_said():
+    """How many UIs said they leave window clones to the core."""
+    return len(re.findall(r'window clones drawn by the core',
+                          open(os.path.join(R, 'core.log'), errors='replace').read()))
+
+
+def clones_check():
+    check(clones_said() == 1, 'clones: the UI leaves window clones to the core')
+    # no banner over the overview (the first start's "Screen Lock disabled")
+    ev('Main.messageTray.bannerBlocked = true')
+    # a known picture, still: shm-pattern draws, then keeps its last buffer
+    picture = os.path.join(R, 'shm-pattern.raw')
+    out = os.path.join(R, 'app-pattern.out')
+    spawn([os.path.join(B, 'shm-pattern'), '30', '300', picture], 'app-pattern.out', env=ENV)
+    end = time.monotonic() + 60
+    while time.monotonic() < end and 'done' not in open(out, errors='replace').read():
+        time.sleep(0.2)
+    converge('clones: shm-pattern mirrored', 20,
+             lambda c, u: ui_win(u, 'shm-pattern') is not None)
+    still = {}
+    for arm in ('1', '0'):
+        if arm == '0' and not restart_ui('0'):
+            return
+        ev('Main.overview.show()')
+        time.sleep(2)
+        still[arm] = core_frame()
+        ev('Main.overview.hide()')
+        time.sleep(1)
+    if not check(still['1'] and still['0'], 'clones: the core\'s frames of the overview'):
+        return
+    # the panel's clock may have turned between the two
+    # rows between the panel (its clock may have turned) and the dash (its
+    # icons' state after a UI restart)
+    w, h, pa = still['1']
+    cut = lambda f: (f[0], h - 48 - 140, f[2][48 * w * 3:(h - 140) * w * 3])
+    n, box = frames_differ(cut(still['1']), cut(still['0']), 3)
+    check(n == 0, 'clones: the overview over a still picture, the core\'s clones against the '
+          'UI\'s: %d pixels more than 3 apart (box %s, from row 48)' % (n, box))
+
+    # a window of single-pixel buffers it destroys once committed (rt-cadence):
+    # its clone has content (the colour from the core's texture)
+    app('pixel', 900)
+    converge('clones: a window of single-pixel buffers mirrored', 20,
+             lambda c, u: ui_win(u, 'pixel') is not None)
+    ev('Main.overview.show()')
+    time.sleep(2)
+    check(ev('global.get_window_actors().some(a => a.meta_window.title == "pixel" && '
+             'a.get_content() != null)') is True,
+          'clones: a window of single-pixel buffers destroyed once committed has content in the UI')
+    ev('Main.overview.hide()')
+    time.sleep(1)
+
+    # a window that keeps drawing (shm-pattern changing a rectangle a frame),
+    # the UI stopped: the clone moves on only if the core draws it
+    spawn([os.path.join(B, 'shm-pattern'), '1', '1000000', os.path.join(R, 'shm-moving.raw')],
+          'app-moving.out', env=ENV)
+    converge('clones: a drawing window mirrored', 20,
+             lambda c, u: sum(1 for w in u['W'] if w['title'] == 'shm-pattern') == 2)
+    changed = {}
+    for arm in ('0', '1'):
+        if arm == '1' and not restart_ui('1'):
+            return
+        ev('Main.overview.show()')
+        time.sleep(2)
+        ui = ui_pids()[-1]
+        os.kill(ui, signal.SIGSTOP)
+        try:
+            time.sleep(0.3)
+            a = core_frame(redraw=False)
+            time.sleep(0.3)
+            b = core_frame(redraw=False)
+        finally:
+            os.kill(ui, signal.SIGCONT)
+        changed[arm] = frames_differ(a, b, 0, skip_top=48) if a and b else (-1, None)
+        ev('Main.overview.hide()')
+        time.sleep(1)
+    check(changed['0'][0] == 0,
+          'clones: the UI drawing them and stopped, nothing moves: %d pixels (box %s)' % changed['0'])
+    check(changed['1'][0] > 0,
+          'clones: the core drawing them, the clone moves on with the UI stopped: %d pixels '
+          '(box %s)' % changed['1'])
+    shown = len(re.findall(r'clones shown at', open(os.path.join(R, 'core.log'),
+                                                     errors='replace').read()))
+    check(shown > 0, 'clones: the core logged frames that showed new clone content: %d' % shown)
+    # shm-pattern makes itself fullscreen before its first commit: raised
+    # before it was in the stack (meta_stack_raise)
+    m = re.findall(r'CRITICAL.*|Segmentation.*', open(os.path.join(R, 'core.log'), errors='replace').read())
+    check(not m, 'clones: no criticals in the core\'s log: %s' % m[:3])
 
 
 # ---- the overview's cadence: the core's presentations of the UI's frames ----
@@ -1615,6 +1799,15 @@ if own_monitors:
 core_env = dict(ENV, MUTTER_RT_UI_ANY_CLIENT='1', MUTTER_RT_UI_TIMEOUT_MS='10000',
                 MUTTER_RT_UI_COMMAND=' '.join(ui_cmd), MUTTER_DEBUG='render')
 core_env.pop('WAYLAND_DISPLAY')
+if CLONES:
+    # the UI's MUTTER_RT_UI_CORE_CLONES from a file, read at each (re)start
+    CLONES_FLAG = os.path.join(R, 'core-clones')
+    CLONES_DUMP = os.path.join(R, 'frames')
+    os.makedirs(CLONES_DUMP)
+    open(CLONES_FLAG, 'w').write('1')
+    core_env['MUTTER_RT_UI_COMMAND'] = shlex.join(
+        ['sh', '-c', 'MUTTER_RT_UI_CORE_CLONES=$(cat %s) exec "$@"' % CLONES_FLAG, 'sh'] + ui_cmd)
+    core_env['MUTTER_RT_CORE_FRAME_DUMP'] = CLONES_DUMP
 if KMS:
     if not SYSTEM_BUS:
         log('--kms: no DBUS_SYSTEM_BUS_ADDRESS with logind (run under meta-dbus-runner.py --kvm)')
@@ -1636,6 +1829,10 @@ try:
     UI_STARTS[0] = len(ui_pids())
     if MONITOR_INDEX:
         monitor_index_check()
+        log('%d failed' % len(FAILED) if FAILED else 'all passed')
+        sys.exit(1 if FAILED else 0)
+    if CLONES:
+        clones_check()
         log('%d failed' % len(FAILED) if FAILED else 'all passed')
         sys.exit(1 if FAILED else 0)
     r = subprocess.run(['gdbus', 'call', '--session', '-d', 'org.freedesktop.DBus', '-o',
@@ -1943,6 +2140,14 @@ try:
     m = re.findall(r'mutter-rt UI: lost the core|CRITICAL|Segmentation|assert',
                    open(os.path.join(R, 'core.log'), errors='replace').read())
     check(not m, 'no criticals or crashes in the logs: %s' % m[:5])
+    # window clones drawn by the core (the default): a layer's
+    # set never grows past what the overview shows (a clone outside the view
+    # kept once filled the message: the UI lost the core)
+    sets = [len(l.split()) for l in re.findall(r'layer \d+ clones:(.*)',
+                                               open(os.path.join(R, 'core.log'), errors='replace').read())
+            if 'none' not in l]
+    check(max(sets, default=0) <= 40,
+          'clones: at most 40 in a layer\'s set (%d sets, the largest %d)' % (len(sets), max(sets, default=0)))
 finally:
     shown = os.path.join(R, 'core.log')
     if os.path.exists(shown):

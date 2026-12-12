@@ -35,10 +35,12 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#include <glib/gstdio.h>
 #ifdef __linux__
 #include <sys/prctl.h>
 #endif
 
+#include "backends/meta-backend-private.h"
 #include "backends/meta-logical-monitor.h"
 #include "backends/meta-monitor-manager-private.h"
 #include "backends/meta-monitor.h"
@@ -1266,8 +1268,29 @@ layer_destroy_req (struct wl_client   *client,
   wl_resource_destroy (resource);
 }
 
+static void
+layer_set_clones_req (struct wl_client   *client,
+                      struct wl_resource *resource,
+                      struct wl_array    *clones)
+{
+  RtLayer *layer = wl_resource_get_user_data (resource);
+
+  if (clones->size % (9 * sizeof (int32_t)) != 0)
+    {
+      wl_resource_post_error (resource, WL_DISPLAY_ERROR_INVALID_METHOD,
+                              "set_clones: nine int32 per clone");
+      return;
+    }
+  if (!layer->surface || !META_IS_WAYLAND_RT_LAYER (layer->surface->role))
+    return;
+  meta_wayland_rt_layer_set_clones (META_WAYLAND_RT_LAYER (layer->surface->role),
+                                    clones->data,
+                                    (int) (clones->size / (9 * sizeof (int32_t))));
+}
+
 static const struct mutter_rt_layer_v1_interface layer_interface = {
   layer_destroy_req,
+  layer_set_clones_req,
 };
 
 static void
@@ -1728,8 +1751,9 @@ send_content (RtContent *content)
     {
     case META_WAYLAND_BUFFER_TYPE_SINGLE_PIXEL:
       {
-        MetaWaylandSinglePixelBuffer *spb =
-          meta_wayland_single_pixel_buffer_from_buffer (buffer);
+        /* the buffer's own copy: a client may destroy the wl_buffer once
+         * committed (rt-cadence does), and the colour is no GPU readback */
+        MetaWaylandSinglePixelBuffer *spb = buffer->single_pixel.single_pixel_buffer;
         uint32_t r, g, b, a;
 
         if (!spb)
@@ -2129,6 +2153,63 @@ prepare_shutdown_cb (MetaContext *context,
   drop_ui (ui);
 }
 
+/*
+ * MUTTER_RT_CORE_FRAME_DUMP=DIR (tests): when DIR/request exists, the next
+ * frame the core paints on a view is written to DIR/frame-N.ppm (N counts
+ * from 1; the view's layout in a comment) and DIR/request removed. The
+ * core's own pixels, before any encoder: the UI's clones checked against
+ * the core's (tools/verification/shell-ui/clone_pixels.py).
+ */
+static void
+frame_dump_after_paint_cb (ClutterStage     *stage,
+                           ClutterStageView *view,
+                           ClutterFrame     *frame,
+                           gpointer          user_data)
+{
+  const char *dir = user_data;
+  static int n;
+  g_autofree char *request = g_build_filename (dir, "request", NULL);
+  g_autofree char *name = NULL;
+  g_autofree char *tmp = NULL;
+  g_autofree uint8_t *rgba = NULL;
+  g_autoptr (GString) ppm = NULL;
+  CoglFramebuffer *fb;
+  MtkRectangle rect;
+  int width, height, i;
+
+  if (!g_file_test (request, G_FILE_TEST_EXISTS))
+    return;
+  fb = clutter_stage_view_get_framebuffer (view);
+  width = cogl_framebuffer_get_width (fb);
+  height = cogl_framebuffer_get_height (fb);
+  rgba = g_malloc ((size_t) width * height * 4);
+  if (!cogl_framebuffer_read_pixels (fb, 0, 0, width, height,
+                                     COGL_PIXEL_FORMAT_RGBA_8888_PRE, rgba))
+    return;
+  clutter_stage_view_get_layout (view, &rect);
+  ppm = g_string_sized_new ((size_t) width * height * 3 + 64);
+  g_string_append_printf (ppm, "P6\n# view %d %d %d %d\n%d %d\n255\n",
+                          rect.x, rect.y, rect.width, rect.height, width, height);
+  for (i = 0; i < width * height; i++)
+    g_string_append_len (ppm, (const char *) rgba + 4 * i, 3);
+  name = g_strdup_printf ("%s/frame-%d.ppm", dir, ++n);
+  tmp = g_strdup_printf ("%s.tmp", name);
+  if (g_file_set_contents (tmp, ppm->str, (gssize) ppm->len, NULL))
+    g_rename (tmp, name);
+  g_unlink (request);
+}
+
+static void
+frame_dump_started_cb (MetaContext *context,
+                       gpointer     user_data)
+{
+  MetaBackend *backend = meta_context_get_backend (context);
+
+  g_signal_connect (meta_backend_get_stage (backend), "after-paint",
+                    G_CALLBACK (frame_dump_after_paint_cb),
+                    g_strdup (g_getenv ("MUTTER_RT_CORE_FRAME_DUMP")));
+}
+
 void
 meta_wayland_rt_ui_init (MetaWaylandCompositor *compositor)
 {
@@ -2174,6 +2255,8 @@ meta_wayland_rt_ui_init (MetaWaylandCompositor *compositor)
                           "device-added", G_CALLBACK (device_added_cb), ui);
   g_signal_connect (ui->context, "started", G_CALLBACK (context_started_cb), ui);
   g_signal_connect (ui->context, "prepare-shutdown", G_CALLBACK (prepare_shutdown_cb), ui);
+  if (g_getenv ("MUTTER_RT_CORE_FRAME_DUMP"))
+    g_signal_connect (ui->context, "started", G_CALLBACK (frame_dump_started_cb), NULL);
   /* lives as long as the compositor */
   g_object_set_data_full (G_OBJECT (compositor), "mutter-rt-ui", ui, NULL);
 }

@@ -25,6 +25,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <glib-unix.h>
+#include <math.h>
+#include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
 #include <drm_fourcc.h>
@@ -81,6 +83,18 @@ typedef struct
 
 #define LAYER_BUFFERS 3
 
+/* the most clones a layer passes to the core (9 int32 each in one message) */
+#define MAX_CLONES 100
+
+/* where a window clone's content lands in an above layer (MUTTER_RT_UI_CORE_CLONES):
+ * layer pixels, the clip in whole pixels */
+typedef struct
+{
+  uint32_t id;
+  float x1, y1, x2, y2;
+  int cx1, cy1, cx2, cy2;
+} ClonePlacement;
+
 /* the UI's pixels on a monitor of the core (2c) */
 struct _Layer
 {
@@ -102,6 +116,12 @@ struct _Layer
   int64_t queued_counter;        /* a frame done meanwhile (-1: none) */
   ShmBuf *queued;                /* its pixels, if a buffer was free */
   MtkRegion *queued_damage;
+  /* window clones the core draws (MUTTER_RT_UI_CORE_CLONES), ClonePlacement */
+  GArray *painting;              /* painted in the frame being drawn */
+  GArray *clones;                /* in the layer's pixels as of the last frame */
+  GArray *queued_clones;         /* the queued frame's */
+  GArray *sent_clones;           /* as the core has them */
+  GArray *next_clones;           /* what the next commit carries (NULL: clones) */
 };
 
 typedef struct
@@ -146,6 +166,7 @@ struct _Client
   gboolean core_paced;        /* the views' frames presented when the core takes them */
   gboolean flip_queue;        /* a frame done while one is at the core waits (core paced) */
   int64_t core_lead_us;       /* told so this long before it said */
+  gboolean core_clones;       /* the core draws window clones' content */
   struct wl_seat *seat;
   struct wl_pointer *pointer;
   struct wl_keyboard *keyboard;
@@ -181,6 +202,7 @@ struct _Client
    * comes before the batch with the change). */
   int ws_pending;
   int ws_acked;
+
 };
 
 static Client *the_client;
@@ -1300,6 +1322,43 @@ layer_fill (Layer           *layer,
   return b;
 }
 
+/* the clones the core draws under LAYER, applied with the next commit:
+ * only when they changed */
+static void
+send_clones (Layer  *layer,
+             GArray *clones)
+{
+  struct wl_array array;
+  guint i;
+
+  if (!layer->client->core_clones || !clones)
+    return;
+  if (layer->sent_clones->len == clones->len &&
+      memcmp (layer->sent_clones->data, clones->data,
+              clones->len * sizeof (ClonePlacement)) == 0)
+    return;
+  wl_array_init (&array);
+  for (i = 0; i < clones->len; i++)
+    {
+      ClonePlacement *p = &g_array_index (clones, ClonePlacement, i);
+      int32_t *v = wl_array_add (&array, 9 * sizeof (int32_t));
+
+      v[0] = (int32_t) p->id;
+      v[1] = (int32_t) lroundf (p->x1 * 256.f);
+      v[2] = (int32_t) lroundf (p->y1 * 256.f);
+      v[3] = (int32_t) lroundf (p->x2 * 256.f);
+      v[4] = (int32_t) lroundf (p->y2 * 256.f);
+      v[5] = p->cx1;
+      v[6] = p->cy1;
+      v[7] = p->cx2;
+      v[8] = p->cy2;
+    }
+  mutter_rt_layer_v1_set_clones (layer->layer, &array);
+  wl_array_release (&array);
+  g_array_set_size (layer->sent_clones, 0);
+  g_array_append_vals (layer->sent_clones, clones->data, clones->len);
+}
+
 /* B (layer_fill) with DAMAGE (taken) to the core */
 static void
 layer_commit (Layer     *layer,
@@ -1317,6 +1376,8 @@ layer_commit (Layer     *layer,
       wl_surface_damage_buffer (layer->surface, r.x, r.y, r.width, r.height);
     }
   mtk_region_unref (damage);
+  send_clones (layer, layer->next_clones ? layer->next_clones : layer->clones);
+  layer->next_clones = NULL;
   wl_surface_commit (layer->surface);
   layer->attached = TRUE;
   flush (layer->client);
@@ -1521,6 +1582,7 @@ flip_queue_taken (Layer *layer)
     b = layer_fill (layer, layer->source, NULL, &damage);
   if (b)
     {
+      layer->next_clones = layer->queued_clones;
       layer_commit (layer, b, damage);
     }
   else
@@ -1578,6 +1640,49 @@ request_layer_frame (Layer   *layer,
   return TRUE;
 }
 
+/* the frame's clones: those painted in it, and the ones before it outside
+ * what it redrew (a clone no longer painted inside the redrawn region is
+ * gone) */
+static void
+layer_update_clones (Layer           *layer,
+                     const MtkRegion *redrawn)
+{
+  g_autoptr (GArray) clones = NULL;
+  guint i;
+
+  if (!layer->client->core_clones)
+    return;
+  clones = g_array_new (FALSE, FALSE, sizeof (ClonePlacement));
+  for (i = 0; i < layer->clones->len; i++)
+    {
+      ClonePlacement *p = &g_array_index (layer->clones, ClonePlacement, i);
+      MtkRectangle r = { p->cx1, p->cy1, p->cx2 - p->cx1, p->cy2 - p->cy1 };
+
+      if (mtk_region_contains_rectangle (redrawn, &r) == MTK_REGION_OVERLAP_OUT)
+        g_array_append_val (clones, *p);
+    }
+  for (i = 0; i < layer->painting->len; i++)
+    {
+      ClonePlacement *p = &g_array_index (layer->painting, ClonePlacement, i);
+      guint j;
+
+      for (j = 0; j < clones->len; j++)
+        {
+          if (memcmp (&g_array_index (clones, ClonePlacement, j), p, sizeof (*p)) == 0)
+            break;
+        }
+      if (j == clones->len)
+        g_array_append_val (clones, *p);
+    }
+  g_array_set_size (layer->painting, 0);
+  /* a Wayland message is at most 4096 bytes: more clones than fit (never
+   * seen) keep only the newest */
+  if (clones->len > MAX_CLONES)
+    g_array_remove_range (clones, 0, clones->len - MAX_CLONES);
+  g_array_set_size (layer->clones, 0);
+  g_array_append_vals (layer->clones, clones->data, clones->len);
+}
+
 /* the stage's frame on VIEW, painted: the above layer */
 static gboolean
 ui_swap_hook (ClutterStageView *view,
@@ -1607,10 +1712,14 @@ ui_swap_hook (ClutterStageView *view,
       });
       swap_region = full;
     }
+  layer_update_clones (layer, swap_region);
   if (c->flip_queue && layer->in_flight && layer->queued_counter < 0)
     {
       /* the one before is at the core: this one waits (flip_queue_taken) */
       MtkRegion *damage = NULL;
+
+      g_array_set_size (layer->queued_clones, 0);
+      g_array_append_vals (layer->queued_clones, layer->clones->data, layer->clones->len);
 
       layer->queued = layer_fill (layer, framebuffer, swap_region, &damage);
       layer->queued_damage = damage;
@@ -1699,6 +1808,10 @@ layer_free (Layer *layer)
   g_clear_pointer (&layer->pending, mtk_region_unref);
   g_clear_pointer (&layer->queued_damage, mtk_region_unref);
   g_clear_pointer (&layer->input, mtk_region_unref);
+  g_array_unref (layer->painting);
+  g_array_unref (layer->clones);
+  g_array_unref (layer->queued_clones);
+  g_array_unref (layer->sent_clones);
   if (layer->client->pointer_layer == layer)
     layer->client->pointer_layer = NULL;
   g_free (layer);
@@ -1719,6 +1832,10 @@ layer_new (Client             *c,
   layer->queued_counter = -1;
   layer->rect = *rect;
   layer->pending = mtk_region_create ();
+  layer->painting = g_array_new (FALSE, FALSE, sizeof (ClonePlacement));
+  layer->clones = g_array_new (FALSE, FALSE, sizeof (ClonePlacement));
+  layer->queued_clones = g_array_new (FALSE, FALSE, sizeof (ClonePlacement));
+  layer->sent_clones = g_array_new (FALSE, FALSE, sizeof (ClonePlacement));
   layer->surface = wl_compositor_create_surface (c->wl_compositor);
   set_input_region (layer, empty);
   layer->layer = mutter_rt_ui_v1_get_layer (c->ui, layer->surface,
@@ -1814,13 +1931,238 @@ mirror_actor (Client   *c,
   return meta_window_actor_from_window (win->window);
 }
 
+/*
+ * The core draws the content of window clones (MUTTER_RT_UI_CORE_CLONES=0:
+ * the UI does, A/B).
+ * A clone painted into an above layer's view, axis aligned, paints a hole
+ * instead of the window: the layer's pixels there are what is under the
+ * clone times one minus the clone's alpha (DST * (1 - SRC_ALPHA), the
+ * clone's opacity included), and the clone's place in the layer goes to
+ * the core with the frame's commit (ClonePlacement, mutter_rt_layer_v1.
+ * set_clones). The core draws the window's current buffer there, below the
+ * layer, unpremultiplied and opaque: over an opaque backdrop that is
+ * exactly the clone drawn over it, while what is above the clone (icons,
+ * close buttons) stays above. The UI no longer redraws for new content of
+ * a window shown only as holes: its frames stop while only windows change
+ * (the overview with a video playing), and so do its stalls (GJS's garbage
+ * collection) show there. Elsewhere (screenshots, offscreen effects,
+ * rotated clones) the clone is painted as before. On by default since the
+ * A/B on the real pipeline.
+ */
+#define META_TYPE_RT_WINDOW_CONTENT (meta_rt_window_content_get_type ())
+G_DECLARE_FINAL_TYPE (MetaRtWindowContent, meta_rt_window_content,
+                      META, RT_WINDOW_CONTENT, GObject)
+
+struct _MetaRtWindowContent
+{
+  GObject parent;
+
+  uint32_t id;
+  CoglTexture *texture;
+  gboolean reusable;
+  gboolean only_holes;           /* painted, and only as holes, since the texture changed */
+};
+
+static void meta_rt_window_content_iface_init (ClutterContentInterface *iface);
+
+G_DEFINE_TYPE_WITH_CODE (MetaRtWindowContent, meta_rt_window_content, G_TYPE_OBJECT,
+                         G_IMPLEMENT_INTERFACE (CLUTTER_TYPE_CONTENT,
+                                                meta_rt_window_content_iface_init))
+
+static CoglPipelineFilter
+cogl_filter (ClutterScalingFilter filter)
+{
+  switch (filter)
+    {
+    case CLUTTER_SCALING_FILTER_NEAREST:
+      return COGL_PIPELINE_FILTER_NEAREST;
+    case CLUTTER_SCALING_FILTER_TRILINEAR:
+      return COGL_PIPELINE_FILTER_LINEAR_MIPMAP_LINEAR;
+    case CLUTTER_SCALING_FILTER_LINEAR:
+    default:
+      return COGL_PIPELINE_FILTER_LINEAR;
+    }
+}
+
+/* the hole of a clone of the window, if it is one the core can draw */
+static gboolean
+paint_hole (MetaRtWindowContent *wc,
+            ClutterActor        *actor,
+            ClutterPaintNode    *root,
+            ClutterPaintContext *paint_context)
+{
+  Client *c = the_client;
+  ClutterStageView *view = clutter_paint_context_get_stage_view (paint_context);
+  CoglFramebuffer *fb = clutter_paint_context_get_framebuffer (paint_context);
+  MtkRectangle view_rect;
+  ClutterActorBox box;
+  ClutterScalingFilter min_filter, mag_filter;
+  ClonePlacement placement;
+  g_autoptr (CoglPipeline) pipeline = NULL;
+  g_autoptr (ClutterPaintNode) node = NULL;
+  g_autoptr (GError) error = NULL;
+  Layer *layer;
+  float out[4];
+  int clip[4];
+  guint8 opacity;
+  CoglColor color;
+
+  if (!c || !c->core_clones || !clutter_actor_is_in_clone_paint (actor) ||
+      !view || fb != clutter_stage_view_get_framebuffer (view))
+    return FALSE;
+  clutter_stage_view_get_layout (view, &view_rect);
+  layer = find_layer (c, MUTTER_RT_UI_V1_LAYER_POSITION_ABOVE, &view_rect);
+  if (!layer ||
+      cogl_framebuffer_get_width (fb) != view_rect.width ||
+      cogl_framebuffer_get_height (fb) != view_rect.height)
+    return FALSE;
+  clutter_actor_get_content_box (actor, &box);
+  if (!cogl_framebuffer_get_window_rectangle (fb, box.x1, box.y1, box.x2, box.y2,
+                                              out, clip))
+    return FALSE;
+
+  pipeline = cogl_pipeline_new (cogl_framebuffer_get_context (fb));
+  cogl_pipeline_set_layer_texture (pipeline, 0, wc->texture);
+  clutter_actor_get_content_scaling_filters (actor, &min_filter, &mag_filter);
+  cogl_pipeline_set_layer_filters (pipeline, 0, cogl_filter (min_filter),
+                                   cogl_filter (mag_filter));
+  opacity = clutter_actor_get_paint_opacity (actor);
+  cogl_color_init_from_4f (&color, opacity / 255.f, opacity / 255.f,
+                           opacity / 255.f, opacity / 255.f);
+  cogl_pipeline_set_color (pipeline, &color);
+  if (!cogl_pipeline_set_blend (pipeline,
+                                "RGBA = ADD (SRC_COLOR * (0), DST_COLOR * (1-SRC_COLOR[A]))",
+                                &error))
+    {
+      g_warning ("mutter-rt UI: clone hole: %s", error->message);
+      return FALSE;
+    }
+  node = clutter_pipeline_node_new (pipeline);
+  clutter_paint_node_set_static_name (node, "mutter-rt clone hole");
+  clutter_paint_node_add_rectangle (node, &box);
+  clutter_paint_node_add_child (root, node);
+
+  /* the clip: what of the clone shows in this view (none: no place; a
+   * clone wholly outside the view would never be repainted over and stay) */
+  placement = (ClonePlacement) {
+    .id = wc->id,
+    .x1 = out[0], .y1 = out[1], .x2 = out[2], .y2 = out[3],
+    .cx1 = MAX (MAX (clip[0], 0), (int) floorf (out[0])),
+    .cy1 = MAX (MAX (clip[1], 0), (int) floorf (out[1])),
+    .cx2 = MIN (MIN (clip[2], view_rect.width), (int) ceilf (out[2])),
+    .cy2 = MIN (MIN (clip[3], view_rect.height), (int) ceilf (out[3])),
+  };
+  if (placement.cx1 < placement.cx2 && placement.cy1 < placement.cy2)
+    g_array_append_val (layer->painting, placement);
+  return TRUE;
+}
+
+static void
+meta_rt_window_content_paint_content (ClutterContent      *content,
+                                      ClutterActor        *actor,
+                                      ClutterPaintNode    *root,
+                                      ClutterPaintContext *paint_context)
+{
+  MetaRtWindowContent *wc = META_RT_WINDOW_CONTENT (content);
+  ClutterPaintNode *node;
+
+  if (paint_hole (wc, actor, root, paint_context))
+    return;
+  wc->only_holes = FALSE;
+  node = clutter_actor_create_texture_paint_node (actor, wc->texture);
+  clutter_paint_node_set_static_name (node, "Texture Content");
+  clutter_paint_node_add_child (root, node);
+  clutter_paint_node_unref (node);
+}
+
+static gboolean
+meta_rt_window_content_get_preferred_size (ClutterContent *content,
+                                           float          *width,
+                                           float          *height)
+{
+  MetaRtWindowContent *wc = META_RT_WINDOW_CONTENT (content);
+
+  if (width)
+    *width = cogl_texture_get_width (wc->texture);
+  if (height)
+    *height = cogl_texture_get_height (wc->texture);
+  return TRUE;
+}
+
+static void
+meta_rt_window_content_iface_init (ClutterContentInterface *iface)
+{
+  iface->get_preferred_size = meta_rt_window_content_get_preferred_size;
+  iface->paint_content = meta_rt_window_content_paint_content;
+}
+
+static void
+meta_rt_window_content_finalize (GObject *object)
+{
+  MetaRtWindowContent *wc = META_RT_WINDOW_CONTENT (object);
+
+  g_clear_object (&wc->texture);
+  G_OBJECT_CLASS (meta_rt_window_content_parent_class)->finalize (object);
+}
+
+static void
+meta_rt_window_content_init (MetaRtWindowContent *wc)
+{
+}
+
+static void
+meta_rt_window_content_class_init (MetaRtWindowContentClass *klass)
+{
+  G_OBJECT_CLASS (klass)->finalize = meta_rt_window_content_finalize;
+}
+
+/* new content of a window: no redraw while its clones are holes only and
+ * its size stays (the core draws it) */
+static void
+window_content_changed (ClutterContent *content,
+                        int             old_width,
+                        int             old_height)
+{
+  MetaRtWindowContent *wc = META_RT_WINDOW_CONTENT (content);
+
+  if (wc->only_holes &&
+      cogl_texture_get_width (wc->texture) == old_width &&
+      cogl_texture_get_height (wc->texture) == old_height)
+    return;
+  wc->only_holes = TRUE;
+  clutter_content_invalidate (content);
+}
+
 static void
 set_content_texture (ClutterActor *actor,
+                     uint32_t      id,
                      CoglTexture  *texture,
                      gboolean      reusable)
 {
   g_autoptr (ClutterContent) content = NULL;
 
+  if (the_client && the_client->core_clones)
+    {
+      ClutterContent *old = clutter_actor_get_content (actor);
+
+      if (old && META_IS_RT_WINDOW_CONTENT (old))
+        {
+          MetaRtWindowContent *wc = META_RT_WINDOW_CONTENT (old);
+          int old_width = cogl_texture_get_width (wc->texture);
+          int old_height = cogl_texture_get_height (wc->texture);
+
+          g_set_object (&wc->texture, texture);
+          wc->reusable = reusable;
+          window_content_changed (old, old_width, old_height);
+          return;
+        }
+      content = g_object_new (META_TYPE_RT_WINDOW_CONTENT, NULL);
+      META_RT_WINDOW_CONTENT (content)->id = id;
+      META_RT_WINDOW_CONTENT (content)->texture = g_object_ref (texture);
+      META_RT_WINDOW_CONTENT (content)->reusable = reusable;
+      clutter_actor_set_content (actor, content);
+      return;
+    }
   content = clutter_texture_content_new_from_texture (texture, NULL);
   if (reusable)
     g_object_set_data (G_OBJECT (content), "mutter-rt-reusable", GINT_TO_POINTER (1));
@@ -1849,6 +2191,20 @@ set_content_pixels (Client          *c,
     return;
   actor = CLUTTER_ACTOR (window_actor);
   content = clutter_actor_get_content (actor);
+  if (content && META_IS_RT_WINDOW_CONTENT (content) &&
+      META_RT_WINDOW_CONTENT (content)->reusable)
+    {
+      CoglTexture *old = META_RT_WINDOW_CONTENT (content)->texture;
+
+      if (cogl_texture_get_width (old) == width &&
+          cogl_texture_get_height (old) == height &&
+          cogl_texture_set_region (old, 0, 0, 0, 0, width, height, width, height,
+                                   format, stride, data))
+        {
+          window_content_changed (content, width, height);
+          return;
+        }
+    }
   if (content && CLUTTER_IS_TEXTURE_CONTENT (content) &&
       g_object_get_data (G_OBJECT (content), "mutter-rt-reusable"))
     {
@@ -1872,7 +2228,7 @@ set_content_pixels (Client          *c,
                   error->message);
       return;
     }
-  set_content_texture (actor, texture, TRUE);
+  set_content_texture (actor, id, texture, TRUE);
 }
 
 static void
@@ -1948,7 +2304,7 @@ u_content_dmabuf (void *data, struct mutter_rt_ui_v1 *ui, uint32_t id,
                                                 &error);
   meta_egl_destroy_image (egl, egl_display, egl_image, NULL);
   if (texture)
-    set_content_texture (CLUTTER_ACTOR (window_actor), texture, FALSE);
+    set_content_texture (CLUTTER_ACTOR (window_actor), id, texture, FALSE);
 
 out:
   if (error)
@@ -2619,6 +2975,9 @@ setup_pixels_and_input (Client *c)
   c->flip_queue = c->core_paced &&
                   g_strcmp0 (g_getenv ("MUTTER_RT_UI_FLIP_QUEUE"), "0") != 0;
   c->core_lead_us = meta_rt_ui_core_lead_from_env (g_getenv ("MUTTER_RT_UI_CORE_LEAD"));
+  c->core_clones = g_strcmp0 (g_getenv ("MUTTER_RT_UI_CORE_CLONES"), "0") != 0;
+  if (c->core_clones)
+    g_message ("mutter-rt UI: window clones drawn by the core");
   clutter_stage_set_clear_transparent (stage, TRUE);
   clutter_stage_set_redraw_hook (stage, ui_redraw_hook, c);
   meta_rt_ui_set_swap_hook (ui_swap_hook);

@@ -31,6 +31,7 @@
 
 #include "config.h"
 
+#include <math.h>
 #include <string.h>
 
 #include "cogl/cogl-debug.h"
@@ -1937,6 +1938,58 @@ cogl_framebuffer_get_modelview_matrix (CoglFramebuffer   *framebuffer,
     _cogl_framebuffer_get_modelview_entry (framebuffer);
 
   cogl_matrix_entry_get (modelview_entry, matrix);
+}
+
+/*
+ * mutter-rt: where the rectangle X_1,Y_1-X_2,Y_2 of the current modelview
+ * lands in FRAMEBUFFER, in window coordinates as its clip bounds are
+ * (OUT: x_1, y_1, x_2, y_2), when it stays axis aligned. CLIP: the bounds
+ * of the clip stack's rectangle and primitive entries (x_1, y_1, x_2, y_2;
+ * G_MININT..G_MAXINT when there are none); region entries, a stage's
+ * redraw clip, are left out.
+ */
+gboolean
+cogl_framebuffer_get_window_rectangle (CoglFramebuffer *framebuffer,
+                                       float            x_1,
+                                       float            y_1,
+                                       float            x_2,
+                                       float            y_2,
+                                       float           *out,
+                                       int             *clip)
+{
+  graphene_matrix_t modelview, projection;
+  float viewport[4];
+  float r[8] = { x_1, y_1, x_2, y_1, x_2, y_2, x_1, y_2 };
+  CoglClipStack *entry;
+  int i;
+
+  cogl_matrix_entry_get (_cogl_framebuffer_get_modelview_entry (framebuffer),
+                         &modelview);
+  cogl_matrix_entry_get (_cogl_framebuffer_get_projection_entry (framebuffer),
+                         &projection);
+  cogl_framebuffer_get_viewport4fv (framebuffer, viewport);
+  for (i = 0; i < 4; i++)
+    _cogl_transform_point (&modelview, &projection, viewport, &r[2 * i], &r[2 * i + 1]);
+  if (fabsf (r[0] - r[6]) > 0.01f || fabsf (r[1] - r[3]) > 0.01f ||
+      fabsf (r[2] - r[4]) > 0.01f || fabsf (r[5] - r[7]) > 0.01f)
+    return FALSE;
+  out[0] = MIN (r[0], r[4]);
+  out[1] = MIN (r[1], r[5]);
+  out[2] = MAX (r[0], r[4]);
+  out[3] = MAX (r[1], r[5]);
+
+  clip[0] = clip[1] = G_MININT;
+  clip[2] = clip[3] = G_MAXINT;
+  for (entry = _cogl_framebuffer_get_clip_stack (framebuffer); entry; entry = entry->parent)
+    {
+      if (entry->type == COGL_CLIP_STACK_REGION)
+        continue;
+      clip[0] = MAX (clip[0], entry->bounds_x0);
+      clip[1] = MAX (clip[1], entry->bounds_y0);
+      clip[2] = MIN (clip[2], entry->bounds_x1);
+      clip[3] = MIN (clip[3], entry->bounds_y1);
+    }
+  return TRUE;
 }
 
 void
