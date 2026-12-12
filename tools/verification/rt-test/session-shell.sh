@@ -59,11 +59,18 @@ shift
 # MUTTER_RT_UI_JS=0: none, the shell as it is
 UI_ENV= UI_MODE=$MODE D=
 # the session's data directory goes with it (a killed wrapper's: the
-# debug-runs cleanup)
+# debug-runs cleanup), and so does the UI's own display socket: the UI dies
+# by SIGKILL with the core (PR_SET_PDEATHSIG) and cannot remove it. Its lock
+# is held while the UI lives: taken first (up to 2 s), the files go only
+# once nothing serves them.
 drop_data() {
   case $D in
     */mutter-rt-ui-data-?*) rm -rf -- "$D" ;;
   esac
+  U=${XDG_RUNTIME_DIR:-/tmp}/$NAME-ui
+  if [ -e "$U.lock" ] && command -v flock > /dev/null; then
+    flock -w 2 "$U.lock" rm -f -- "$U" "$U.lock" 2>/dev/null
+  fi
 }
 if [ "${MUTTER_RT_UI_JS:-1}" != 0 ]; then
   D=${XDG_RUNTIME_DIR:-/tmp}/mutter-rt-ui-data-$NAME
