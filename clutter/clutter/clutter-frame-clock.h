@@ -115,10 +115,6 @@ void clutter_frame_clock_set_earliest_presentation (ClutterFrameClock *frame_clo
                                                     int64_t            at_once_from_us);
 
 CLUTTER_EXPORT
-void clutter_frame_clock_set_skip_lone_overruns (ClutterFrameClock *frame_clock,
-                                                 gboolean           skip);
-
-CLUTTER_EXPORT
 void clutter_frame_clock_set_transition_estimate (ClutterFrameClock *frame_clock,
                                                   gboolean           on);
 

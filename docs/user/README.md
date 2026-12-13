@@ -78,58 +78,27 @@ mutter-rt's files over that path, for the server and its sessions only.
 
 Connect with an RDP client as usual. The desktop is the Ubuntu shell
 (panel, dock, desktop icons, overview), with applications on the core.
-`MUTTER_RT_SPLIT=0` in the server's environment runs the plain
-gnome-shell instead, on the same libraries, for comparison.
 
-## Switches
+## Settings
 
-All are environment variables of the core (the server's environment
-reaches it through `session-shell.sh`). Unset means the default.
-
-### Core timing
+mutter-rt has no switches for its own behaviour: a change is either better
+in every measured case, and always on, or not in the code. The environment
+variables left set up the session and the tests. All are read by the core (the
+server's environment reaches it through `session-shell.sh`) unless said
+otherwise; unset means the default.
 
 | Variable | Default | |
 |---|---|---|
-| `MUTTER_RT_VIRTUAL_VBLANK=0` | on | Off: virtual monitors without mutter-rt's virtual vblank (stock behaviour). |
-| `MUTTER_RT_VBLANK_GRID=1` | presented when done, at most the refresh rate | Virtual monitors present on a fixed refresh grid instead (shows a video player's frames up to a refresh late: sound ahead of the picture). |
-| `MUTTER_RT_VBLANK_TIMER=glib` | timerfd | The stock millisecond GLib timeout instead of the microsecond timerfd. |
-| `MUTTER_DEBUG_TRIPLE_BUFFERING=auto\|always` | double on virtual monitors | Force a buffering mode everywhere (Ubuntu's switch). |
 | `MUTTER_RT_MAIN_REALTIME=1` | 1 in `session-shell.sh`, else off | The main thread real time through RTKit, one priority below the KMS thread. |
 | `MUTTER_RT_MAIN_RTTIME_SOFT_US=N` | half of RTKit's limit | CPU time a real-time thread may use without sleeping. Past it, SIGXCPU puts it on normal scheduling for a second. |
-| `MUTTER_RT_SHM_COPY=0` | on | Off: wl_shm buffers are uploaded on the main thread, as in stock. |
-
-### Split session
-
-| Variable | Default | |
-|---|---|---|
-| `MUTTER_RT_SPLIT=0` | split | `session-shell.sh`: run plain gnome-shell, no split. `bridge`: the first prototype (the UI on its own compositor, shown by `ui-bridge`). |
-| `MUTTER_RT_UI_COMMAND` | set by `session-shell.sh` | The command the core runs as its UI process. Unset: no UI protocol, stock. |
-| `MUTTER_RT_UI_ARGS` | | More arguments for the UI's gnome-shell (for example `--unsafe-mode` for tests). |
-| `MUTTER_RT_UI_LIBDIR` | | Put first in the UI's `LD_LIBRARY_PATH`. |
-| `MUTTER_RT_UI_TIMEOUT_MS=N` | 10000 | A UI that has not answered a ping for this long is killed and restarted (0: never). Restarts back off from 250 ms to 8 s. |
-| `MUTTER_RT_UI_LAYER_DMABUF=0` | DMA-BUF | The UI's layers as wl_shm buffers read back on the CPU. |
-| `MUTTER_RT_UI_PACING=virtual` | core-paced | The UI's frames on its own virtual vblank instead of the core's pacing. |
-| `MUTTER_RT_UI_CORE_LEAD=US` | 1000 | How long before the core's frame the UI's frame is due, µs. |
-| `MUTTER_RT_UI_PIPELINE=0\|1` | above 90 Hz | Pipeline the UI's frames: never, always, or automatically above 90 Hz. |
-| `MUTTER_RT_UI_FLIP_QUEUE=0` | on | Off: no flip queue for pipelined UI frames. |
-| `MUTTER_RT_UI_LAYERS=0` | on | Off: the UI's layers are not shown (tests). |
-| `MUTTER_RT_UI_MONITORS=0` | mirrored | The UI keeps its own monitors instead of mirroring the core's (tests). |
+| `MUTTER_RT_UI_COMMAND` | set by `session-shell.sh` | The command the core runs as its UI process. Unset: no UI (the core's own checks). |
+| `MUTTER_RT_UI_ARGS` | | `session-shell.sh`: more arguments for the UI's gnome-shell (for example `--unsafe-mode` for tests). |
+| `MUTTER_RT_UI_LIBDIR` | | `session-shell.sh`: put first in the UI's `LD_LIBRARY_PATH`. |
 | `MUTTER_RT_BUILD=DIR` | `build-o2` | `session-shell.sh`: the build to run. |
-| `MUTTER_RT_UI_BRIDGE_LOG=FILE` | | `bridge` mode: `ui-bridge`'s per-frame log. |
-
-### The UI's rendering and the shell's JS
-
-| Variable | Default | |
-|---|---|---|
-| `MUTTER_RT_UI_LONE_OVERRUN=1` | off | On: a lone UI frame over the budget leaves the UI's render time estimate as it was (lower latency, more frames shown twice). |
-| `MUTTER_RT_TIMELINE_FIRST_STEP=0` | on | Off: a UI animation's first step follows the clock, as in stock (the frame that builds the overview jumps it). |
-| `MUTTER_RT_FBO_POOL=0` | on | Off: every offscreen gets a new FBO, as in stock. |
-| `MUTTER_RT_TEXTURE_POOL=0` | on | Off: every texture gets a new GL texture, as in stock. |
-| `MUTTER_RT_UI_JS=0` | on | `session-shell.sh`: the UI without mutter-rt's changes to the shell's JS (`data/rt-ui-shell`). |
-| `MUTTER_RT_UI_DEFER_OVERVIEW_TEARDOWN=0` | on | Off: the overview's views are destroyed in the closing's last frame, as in stock (and none are kept). |
-| `MUTTER_RT_UI_KEEP_OVERVIEW_VIEWS=0` | on | Off: every opening of the overview builds its views anew, as in stock. |
-| `MUTTER_RT_UI_KEEP_THUMBNAILS=0` | on | Off: the workspace thumbnails are built at every opening and destroyed at every closing, as in stock. |
-| `MUTTER_RT_UI_DEFER_HIDE_DONE=0` | on | Off: the overview's closing ends (hides the overview, emits `hidden`) in the frame that completes its animation, as in stock. |
+| `MUTTER_RT_UI_TIMEOUT_MS=N` | 10000 | A UI that has not answered a ping for this long is killed and restarted (0: never). Restarts back off from 250 ms to 8 s. |
+| `MUTTER_RT_UI_MONITORS=0` | mirrored | The UI process: keep its own monitors instead of mirroring the core's (tests). |
+| `MUTTER_RT_CORE_FRAME_DUMP=DIR` | | Writes the core's next frame to DIR when a file `request` appears there (tests). |
+| `MUTTER_DEBUG_TRIPLE_BUFFERING=auto\|always` | double on virtual monitors | Ubuntu's switch: force a buffering mode everywhere. |
 
 mutter-rt's changes to the shell's JS are an extension, `mutter-rt-ui@mutter-rt`,
 loaded only into the UI process: `session-shell.sh` gives the UI a data

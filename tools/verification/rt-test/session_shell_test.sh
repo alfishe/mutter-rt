@@ -12,7 +12,9 @@
 set -u
 cd "$(dirname "$0")/../../.."
 B=$(cd "${1:-build-o2}" && pwd)
-W=$(mktemp -d "${TMPDIR:-/tmp}/session-shell-test.XXXXXX")
+# absolute: a relative XDG_RUNTIME_DIR is no runtime dir to Wayland (the core
+# cannot create its socket); run_all.sh passes a relative TMPDIR
+W=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/session-shell-test.XXXXXX")" && pwd)
 chmod 700 "$W"
 NAME=rt-session-test
 FAILED=0

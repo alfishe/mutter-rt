@@ -10,7 +10,7 @@
 #
 # usage: tools/verification/shell-ui/repeat.sh N [--rate HZ] [--no-gpu] [VARIANT...]
 #        (default variant: base)
-# e.g.   repeat.sh 3 --rate 144 default "serial:UI_WRAP=env MUTTER_RT_UI_PIPELINE=0"
+# e.g.   repeat.sh 3 --rate 144 default "nice:UI_WRAP=nice -n 5"
 # env:   OUT (scratch/shell-ui-repeat), BUILD (build-ct)
 set -u
 cd "$(dirname "$0")/../../.."

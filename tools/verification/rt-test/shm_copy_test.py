@@ -5,15 +5,14 @@ picture (src/wayland/meta-wayland-shm-copy.c).
     shm_copy_test.py BUILD [SIZE]
 
 On the host (the GPU's Vulkan driver; not in the container), BUILD's
-mutter headless with one virtual monitor of SIZE (3840x2160), once with the
-copier (MUTTER_RT_SHM_COPY unset) and once without (=0, the stock upload):
+mutter headless with one virtual monitor of SIZE (3840x2160):
 shm-pattern (BUILD/shm-pattern, build-cadence.sh) draws 30 full frames and
 300 partial ones fullscreen (each damaging one rectangle only, through
 three buffers), writes its last picture, and the monitor is recorded once
 through mutter's ScreenCast API and PipeWire (gst-launch-1.0 pipewiresrc).
-Checks per run: the recorded frame equals the picture byte for byte (RGB),
-no "shm copy failed"/CRITICAL in the core's log; with the copier the core
-says it copies. Prints the main thread's CPU time per run (A/B). Private
+Checks: the recorded frame equals the picture byte for byte (RGB), no "shm
+copy failed"/CRITICAL in the core's log, the core says it copies. Prints
+the main thread's CPU time. Private
 runtime dir, D-Bus session, PipeWire and WirePlumber; everything started
 is stopped at the end (also on errors and signals). Exit status 1 on
 failure.
@@ -93,10 +92,8 @@ def run(name, copier):
     os.makedirs(os.path.join(d, 'run'), mode=0o700)
     env = dict(os.environ, XDG_RUNTIME_DIR=os.path.join(d, 'run'),
                GSETTINGS_SCHEMA_DIR=os.path.join(BUILD, 'schemas'))
-    for k in ('DISPLAY', 'WAYLAND_DISPLAY', 'MUTTER_RT_SHM_COPY'):
+    for k in ('DISPLAY', 'WAYLAND_DISPLAY'):
         env.pop(k, None)
-    if not copier:
-        env['MUTTER_RT_SHM_COPY'] = '0'
     bus = subprocess.Popen(['dbus-daemon', '--session', '--nofork', '--print-address=1'],
                            stdout=subprocess.PIPE, text=True, env=env)
     PROCS.append(bus)
@@ -199,6 +196,5 @@ def run(name, copier):
 shutil.rmtree(R, ignore_errors=True)
 os.makedirs(R)
 run('copy', True)
-run('stock', False)
 log('all passed' if not FAILED else 'failed (logs: %s)' % R)
 sys.exit(1 if FAILED else 0)

@@ -3,7 +3,7 @@
  * Vulkan as they are (no CPU copy) and the GPU's copy engine moves what
  * changed into a per-surface image in video memory, shown through cogl as
  * a dma-buf texture. The commit's transaction waits for the copy instead of
- * the main thread uploading. MUTTER_RT_SHM_COPY=0: the stock upload.
+ * the main thread uploading.
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License as

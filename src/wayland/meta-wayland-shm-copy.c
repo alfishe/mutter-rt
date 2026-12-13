@@ -942,16 +942,9 @@ copier_ready (MetaBackend *backend)
 {
   if (!copier.initialized)
     {
-      const char *env = g_getenv ("MUTTER_RT_SHM_COPY");
-
       copier.initialized = TRUE;
       image_quark = g_quark_from_static_string ("meta-shm-copy-image");
       surface_quark = g_quark_from_static_string ("meta-shm-copy-surface");
-      if (env && strcmp (env, "0") == 0)
-        {
-          g_message ("mutter-rt: shm copy off (MUTTER_RT_SHM_COPY=0)");
-          return FALSE;
-        }
       copier.have_device_id = find_device_id (backend);
       copier.jobs = g_async_queue_new ();
       copier.done = g_async_queue_new ();

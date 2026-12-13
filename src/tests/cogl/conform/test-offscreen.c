@@ -253,7 +253,7 @@ draw_stretched (CoglFramebuffer       *dst,
  * deleted ones back, contents and all) and is sampled with the filters its
  * pipeline asks for (linear), not the ones its last owner drew with. The
  * GL name is no proof of the pool (the driver reuses names too): contents
- * are checked with the pool on (MUTTER_RT_TEXTURE_POOL unset) */
+ * are checked when the name is the same */
 static void
 test_texture_pool (TestState *state)
 {
@@ -281,8 +281,7 @@ test_texture_pool (TestState *state)
   g_assert_true (cogl_texture_allocate (tex, NULL));
   cogl_texture_get_gl_texture (tex, &handle_b, &target);
   g_test_message ("texture pool: 16x16 same name %d", handle_b == handle_a);
-  if (handle_b == handle_a &&
-      g_strcmp0 (g_getenv ("MUTTER_RT_TEXTURE_POOL"), "0") != 0)
+  if (handle_b == handle_a)
     {
       cogl_texture_get_data (tex, COGL_PIXEL_FORMAT_RGBA_8888_PRE, 16 * 4, data);
       for (y = 0; y < 16; y++)

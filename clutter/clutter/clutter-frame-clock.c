@@ -103,10 +103,6 @@ struct _ClutterFrameClock
    * (clutter_frame_clock_set_earliest_presentation); 0: a display's vblank */
   int64_t earliest_presentation_time_us;
   int64_t at_once_from_us;
-  /* a lone frame over the budget does not raise the render time estimate
-   * (clutter_frame_clock_set_skip_lone_overruns) */
-  gboolean skip_lone_overruns;
-  gboolean last_update_overran;
   /* a transition's first frames start by the longest of the recent ones
    * (clutter_frame_clock_set_transition_estimate) */
   gboolean transition_estimate;
@@ -430,7 +426,7 @@ clutter_frame_clock_notify_presented (ClutterFrameClock *frame_clock,
       frame_clock->ever_got_measurements)
     {
       int64_t dispatch_to_swap_us, swap_to_rendering_done_us, swap_to_flip_us;
-      int64_t update_us, budget_us;
+      int64_t update_us;
       int64_t dispatch_time_us = 0, flip_time_us = 0;
       gboolean transition = FALSE;
 
@@ -483,18 +479,10 @@ clutter_frame_clock_notify_presented (ClutterFrameClock *frame_clock,
       update_us = frame_clock->last_dispatch_lateness_us + dispatch_to_swap_us +
                   MAX (swap_to_rendering_done_us,
                        swap_to_flip_us + frame_clock->deadline_evasion_us);
-      budget_us = frame_clock->refresh_interval_us *
-                  (frame_clock->triple_buffering_allowed ? 2 : 1);
-      if (clutter_frame_clock_estimate_takes (frame_clock->skip_lone_overruns,
-                                              update_us, budget_us,
-                                              &frame_clock->last_update_overran))
-        frame_clock->shortterm_max_update_duration_us =
-          CLAMP (update_us,
-                 frame_clock->shortterm_max_update_duration_us,
-                 2 * frame_clock->refresh_interval_us);
-      else
-        CLUTTER_NOTE (FRAME_TIMINGS, "lone update of %ld µs over %ld µs: not in the estimate",
-                      update_us, budget_us);
+      frame_clock->shortterm_max_update_duration_us =
+        CLAMP (update_us,
+               frame_clock->shortterm_max_update_duration_us,
+               2 * frame_clock->refresh_interval_us);
 
       maybe_update_longterm_max_duration_us (frame_clock, frame_info);
 
@@ -1597,20 +1585,6 @@ clutter_frame_clock_set_earliest_presentation (ClutterFrameClock *frame_clock,
 {
   frame_clock->earliest_presentation_time_us = time_us;
   frame_clock->at_once_from_us = at_once_from_us;
-}
-
-/*
- * mutter-rt: a frame over the budget (the refresh, two when pipelined) counts
- * for the render time estimate only when the frame before it was over too
- * (clutter-frame-clock-estimate.h). For views whose frames are taken by
- * another compositor (the UI's), where a one-off heavy frame held the
- * estimate high for a second.
- */
-void
-clutter_frame_clock_set_skip_lone_overruns (ClutterFrameClock *frame_clock,
-                                            gboolean           skip)
-{
-  frame_clock->skip_lone_overruns = skip;
 }
 
 /*

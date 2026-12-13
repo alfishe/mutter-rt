@@ -369,17 +369,6 @@ delete_renderbuffers (CoglContext *ctx,
   g_list_free (renderbuffers);
 }
 
-/* MUTTER_RT_FBO_POOL=0: every offscreen gets a new FBO, as in stock (A/B) */
-static gboolean
-fbo_pool_enabled (void)
-{
-  static int enabled = -1;
-
-  if (enabled < 0)
-    enabled = g_strcmp0 (g_getenv ("MUTTER_RT_FBO_POOL"), "0") != 0;
-  return enabled;
-}
-
 static void
 fbo_pool_delete_expired (CoglContext *ctx,
                          GQueue      *expired)
@@ -430,7 +419,7 @@ fbo_pool_put (CoglContext *ctx,
   GQueue expired = G_QUEUE_INIT;
   CoglGlPoolEntry *e;
 
-  if (!fbo_pool_enabled () || !gl_fbo->fbo_handle || gl_fbo->n_samples ||
+  if (!gl_fbo->fbo_handle || gl_fbo->n_samples ||
       !cogl_gl_pool_keeps (COGL_GL_FBO_POOL_BOUNDS, gl_fbo->width, gl_fbo->height))
     return FALSE;
 
@@ -505,7 +494,7 @@ try_creating_fbo (CoglContext                 *ctx,
 
   /* a released FBO of this size and flags: its renderbuffers as they are,
    * the texture attached anew (cogl-gl-pool.h) */
-  if (!n_samples && fbo_pool_enabled ())
+  if (!n_samples)
     {
       GList *renderbuffers = NULL;
       GLuint fbo = fbo_pool_take (ctx, texture_level_width,

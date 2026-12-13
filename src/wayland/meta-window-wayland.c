@@ -838,8 +838,7 @@ meta_window_wayland_ui_layer_app_id_changed (MetaWindow *window,
 {
   MetaWindowWayland *wl_window = META_WINDOW_WAYLAND (window);
 
-  if (wl_window->is_ui_layer || g_strcmp0 (app_id, UI_LAYER_APP_ID) != 0 ||
-      g_strcmp0 (getenv ("MUTTER_RT_UI_LAYER"), "0") == 0)
+  if (wl_window->is_ui_layer || g_strcmp0 (app_id, UI_LAYER_APP_ID) != 0)
     return;
 
   wl_window->is_ui_layer = TRUE;

@@ -2219,9 +2219,6 @@ meta_wayland_rt_ui_init (MetaWaylandCompositor *compositor)
   const char *command = g_getenv ("MUTTER_RT_UI_COMMAND");
   RtUi *ui;
 
-  if (g_strcmp0 (g_getenv ("MUTTER_RT_UI"), "0") == 0)
-    return;  /* A/B: stock, no UI protocol */
-
   /* the UI role: a client of the core, not a core */
   if (meta_wayland_rt_ui_client_init (compositor))
     return;

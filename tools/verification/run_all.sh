@@ -9,9 +9,8 @@
 #   mirror     tools/verification/mirror (container)
 #   monitor index  shell-ui --monitor-index: a mirror on a monitor the UI
 #              does not have (a KMS unplug's order, made certain)
-#   clones     shell-ui --clones: window clones drawn by the core, the same
-#              pixels as the UI's, and live while the UI is stopped; and
-#              the whole shell-ui run with the UI drawing them (ui clones)
+#   clones     shell-ui --clones: window clones drawn by the core, live
+#              while the UI is stopped
 #   shell-ui   tools/verification/shell-ui with the GPU (SHELL_UI_RUNS
 #              times, 3), without it (software rendering, wider
 #              tolerances), on the release build, and at 144 Hz (the UI's
@@ -81,15 +80,6 @@ while [ $i -le "${SHELL_UI_RUNS:-3}" ]; do
   sum "$G/shell-ui-gpu$i.log"
   i=$((i + 1))
 done
-# the UI drawing window clones (MUTTER_RT_UI_CORE_CLONES=0, the A/B arm):
-# gated on all but the cadence, which live previews drawn by the UI miss
-step "shell-ui gpu ui clones (gate: all but cadence)"
-MUTTER_RT_UI_CORE_CLONES=0 timeout 1200 $RT --gpu --ui-libs python3 $SUI build-ct/src/mutter \
-  > "$G/shell-ui-uiclones.log" 2>&1
-grep -aE "^FAIL" "$G/shell-ui-uiclones.log" | grep -a "cadence" | sed 's/^FAIL/info/'
-grep -aE "^FAIL" "$G/shell-ui-uiclones.log" | grep -av "cadence"
-grep -aqE "^(PASS|FAIL).*no criticals" "$G/shell-ui-uiclones.log" ||
-  echo "FAIL shell-ui ui clones: the run did not reach its end"
 step "shell-ui no gpu"
 timeout 1500 $RT --ui-libs python3 $SUI build-ct/src/mutter > "$G/shell-ui-sw.log" 2>&1
 sum "$G/shell-ui-sw.log"

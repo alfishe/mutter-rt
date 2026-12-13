@@ -59,14 +59,11 @@ The UI is on the session's bus, as in a session (session-shell.sh): the
 shell's services (org.gnome.Shell, portals) answer the applications there,
 which otherwise wait for D-Bus timeouts before mapping a window (bus check).
 
-  clones     (--clones, alone) window clones drawn by the core
-             (MUTTER_RT_UI_CORE_CLONES): the core's own frames
-             (MUTTER_RT_CORE_FRAME_DUMP) of the overview over a known picture
-             (shm-pattern) are the same, but for rounding, with the core
-             drawing the clones and with the UI drawing them (the UI
-             restarted in between); with the UI stopped (SIGSTOP) a clone of
-             a window that keeps drawing (rt-cadence) changes in the core's
-             frames only when the core draws it
+  clones     (--clones, alone) window clones drawn by the core: with the
+             UI stopped (SIGSTOP) a clone of a window that keeps drawing
+             (shm-pattern) changes in the core's own frames
+             (MUTTER_RT_CORE_FRAME_DUMP); a window of single-pixel buffers
+             it destroys once committed has content; no criticals
 
 Options: --rate HZ (the virtual monitors' refresh); --kms (the core on the
 machine's KMS outputs, in the kms-vm VM: tools/verification/kms-vm/vm.sh),
@@ -83,7 +80,6 @@ import bisect
 import collections
 import json
 import os
-import shlex
 import re
 import shutil
 import signal
@@ -117,7 +113,6 @@ shutil.rmtree(R, ignore_errors=True)
 os.makedirs(R)
 # mutter-rt's extension of the UI (data/rt-ui-shell)
 UI_JS_UUID = 'mutter-rt-ui@mutter-rt'
-UI_JS = os.environ.get('MUTTER_RT_UI_JS') != '0'
 RUN = os.path.join(R, 'run')
 os.mkdir(RUN, 0o700)
 DISPLAY = 'rt-core'
@@ -497,64 +492,9 @@ def frames_differ(a, b, tol, skip_top=0):
     return n, box
 
 
-def restart_ui(core_clones):
-    """A new UI with MUTTER_RT_UI_CORE_CLONES=CORE_CLONES (the core starts
-    it again once killed)."""
-    open(CLONES_FLAG, 'w').write(core_clones)
-    said_before = clones_said()
-    old = ui_pids()[-1]
-    os.kill(old, signal.SIGKILL)
-    end = time.monotonic() + 30
-    while time.monotonic() < end and ui_pids()[-1] == old:
-        time.sleep(0.2)
-    _shell.clear()
-    UI_STARTS[0] = len(ui_pids())
-    ok = ui_pids()[-1] != old and wait_shell(90)
-    said = clones_said() - said_before
-    ev('Main.messageTray.bannerBlocked = true')
-    return check(ok and said == (core_clones == '1'),
-                 'clones: a new UI with MUTTER_RT_UI_CORE_CLONES=%s (it said it draws them: %d)' %
-                 (core_clones, said))
-
-
-def clones_said():
-    """How many UIs said they leave window clones to the core."""
-    return len(re.findall(r'window clones drawn by the core',
-                          open(os.path.join(R, 'core.log'), errors='replace').read()))
-
-
 def clones_check():
-    check(clones_said() == 1, 'clones: the UI leaves window clones to the core')
     # no banner over the overview (the first start's "Screen Lock disabled")
     ev('Main.messageTray.bannerBlocked = true')
-    # a known picture, still: shm-pattern draws, then keeps its last buffer
-    picture = os.path.join(R, 'shm-pattern.raw')
-    out = os.path.join(R, 'app-pattern.out')
-    spawn([os.path.join(B, 'shm-pattern'), '30', '300', picture], 'app-pattern.out', env=ENV)
-    end = time.monotonic() + 60
-    while time.monotonic() < end and 'done' not in open(out, errors='replace').read():
-        time.sleep(0.2)
-    converge('clones: shm-pattern mirrored', 20,
-             lambda c, u: ui_win(u, 'shm-pattern') is not None)
-    still = {}
-    for arm in ('1', '0'):
-        if arm == '0' and not restart_ui('0'):
-            return
-        ev('Main.overview.show()')
-        time.sleep(2)
-        still[arm] = core_frame()
-        ev('Main.overview.hide()')
-        time.sleep(1)
-    if not check(still['1'] and still['0'], 'clones: the core\'s frames of the overview'):
-        return
-    # the panel's clock may have turned between the two
-    # rows between the panel (its clock may have turned) and the dash (its
-    # icons' state after a UI restart)
-    w, h, pa = still['1']
-    cut = lambda f: (f[0], h - 48 - 140, f[2][48 * w * 3:(h - 140) * w * 3])
-    n, box = frames_differ(cut(still['1']), cut(still['0']), 3)
-    check(n == 0, 'clones: the overview over a still picture, the core\'s clones against the '
-          'UI\'s: %d pixels more than 3 apart (box %s, from row 48)' % (n, box))
 
     # a window of single-pixel buffers it destroys once committed (rt-cadence):
     # its clone has content (the colour from the core's texture)
@@ -574,30 +514,24 @@ def clones_check():
     spawn([os.path.join(B, 'shm-pattern'), '1', '1000000', os.path.join(R, 'shm-moving.raw')],
           'app-moving.out', env=ENV)
     converge('clones: a drawing window mirrored', 20,
-             lambda c, u: sum(1 for w in u['W'] if w['title'] == 'shm-pattern') == 2)
-    changed = {}
-    for arm in ('0', '1'):
-        if arm == '1' and not restart_ui('1'):
-            return
-        ev('Main.overview.show()')
-        time.sleep(2)
-        ui = ui_pids()[-1]
-        os.kill(ui, signal.SIGSTOP)
-        try:
-            time.sleep(0.3)
-            a = core_frame(redraw=False)
-            time.sleep(0.3)
-            b = core_frame(redraw=False)
-        finally:
-            os.kill(ui, signal.SIGCONT)
-        changed[arm] = frames_differ(a, b, 0, skip_top=48) if a and b else (-1, None)
-        ev('Main.overview.hide()')
-        time.sleep(1)
-    check(changed['0'][0] == 0,
-          'clones: the UI drawing them and stopped, nothing moves: %d pixels (box %s)' % changed['0'])
-    check(changed['1'][0] > 0,
+             lambda c, u: ui_win(u, 'shm-pattern') is not None)
+    ev('Main.overview.show()')
+    time.sleep(2)
+    ui = ui_pids()[-1]
+    os.kill(ui, signal.SIGSTOP)
+    try:
+        time.sleep(0.3)
+        a = core_frame(redraw=False)
+        time.sleep(0.3)
+        b = core_frame(redraw=False)
+    finally:
+        os.kill(ui, signal.SIGCONT)
+    changed = frames_differ(a, b, 0, skip_top=48) if a and b else (-1, None)
+    ev('Main.overview.hide()')
+    time.sleep(1)
+    check(changed[0] > 0,
           'clones: the core drawing them, the clone moves on with the UI stopped: %d pixels '
-          '(box %s)' % changed['1'])
+          '(box %s)' % changed)
     shown = len(re.findall(r'clones shown at', open(os.path.join(R, 'core.log'),
                                                      errors='replace').read()))
     check(shown > 0, 'clones: the core logged frames that showed new clone content: %d' % shown)
@@ -801,7 +735,7 @@ def overview_cadence():
                     render.append(c - u[-1])
                 show.append(st - c)
             # the opening's progress in the frames shown: its first step
-            # against its second (MUTTER_RT_TIMELINE_FIRST_STEP)
+            # against its second (the capped first step, clutter-timeline-step.h)
             if what == 'show':
                 starts = [p[0] for p in dp]
                 prog = []
@@ -834,9 +768,8 @@ def overview_cadence():
     # 60 Hz): counted in full, the second frame jumped half the way (first
     # step 4-11 times the second); capped at a refresh, the steps are even
     # (ease-out: the first a little longer)
-    if os.environ.get('MUTTER_RT_TIMELINE_FIRST_STEP') != '0':
-        check(first_steps and max(first_steps) <= 2.5,
-              'cadence: the opening starts with even steps: first step / second %s' % first_steps)
+    check(first_steps and max(first_steps) <= 2.5,
+          'cadence: the opening starts with even steps: first step / second %s' % first_steps)
     log('  latency (ms, p50/p90/max): frame start to shown %.1f/%.1f/%.1f, frame start to '
         'commit %.1f/%.1f/%.1f, commit to shown %.1f/%.1f/%.1f' %
         tuple(pct(v, p) for v in (total, render, show) for p in (0.5, 0.9, 1.0)))
@@ -858,7 +791,7 @@ def closing_after_open():
     and its frame clock's estimate falls within about a second; the
     closing's first frames are the transition's heaviest. They must still
     make the core's frames: no frame shown twice in the closing's second
-    and third intervals (MUTTER_RT_UI_TRANSITION_ESTIMATE). The first
+    and third intervals (the transition estimate). The first
     interval (from the last live preview frame to the closing's first
     frame) is only logged: hide() itself runs on the main loop before the
     closing's first frame, whatever the frame clock does."""
@@ -956,25 +889,13 @@ def keep_checks(patches):
     """The overview's views kept between openings: an opening takes them
     when they are what a build would make, and they show what new ones
     show, after each change made while the overview was closed."""
-    if os.environ.get('MUTTER_RT_UI_DEFER_OVERVIEW_TEARDOWN') == '0':
-        check(str(patches.get('keepOverviewViews')).startswith('skipped: deferOverviewTeardown'),
-              'ui js: no kept overview views without the deferred teardown: %s' % patches)
-        return
-    if os.environ.get('MUTTER_RT_UI_KEEP_OVERVIEW_VIEWS') == '0':
-        check(patches.get('keepOverviewViews') == 'off (env)',
-              'ui js: the kept overview views off by their switch: %s' % patches)
-        return
     check(patches.get('keepOverviewViews') == 'on',
           'ui js: the overview\'s views kept between openings: %s' % patches.get('keepOverviewViews'))
     if patches.get('keepOverviewViews') != 'on':
         return
     thumbs = patches.get('keepThumbnails') == 'on'
-    if os.environ.get('MUTTER_RT_UI_KEEP_THUMBNAILS') == '0':
-        check(patches.get('keepThumbnails') == 'off (env)',
-              'ui js: the kept thumbnails off by their switch: %s' % patches)
-    else:
-        check(thumbs, 'ui js: the workspace thumbnails kept between openings: %s' %
-              patches.get('keepThumbnails'))
+    check(thumbs, 'ui js: the workspace thumbnails kept between openings: %s' %
+          patches.get('keepThumbnails'))
     log('  ui js: openings with the kept views and thumbnails, built anew: %s' % ev(KEEP_COUNTS_JS))
     kept = ev(UI_JS_KEEP + '.kept')
     v = ev(VIEWS_JS)
@@ -1104,10 +1025,6 @@ def hide_done_checks(patches):
     frame is painted: the overview closed after it, 'hidden' emitted, a
     show() while it is pending opens the overview again as stock does; left
     out when the shell's _hideDone differs."""
-    if os.environ.get('MUTTER_RT_UI_DEFER_HIDE_DONE') == '0':
-        check(patches.get('deferHideDone') == 'off (env)',
-              'ui js: the deferred closing end off by its switch: %s' % patches)
-        return
     check(patches.get('deferHideDone') == 'on',
           'ui js: the closing\'s end deferred past its last frame: %s' % patches.get('deferHideDone'))
     if patches.get('deferHideDone') != 'on':
@@ -1183,8 +1100,6 @@ def ui_js_checks():
     """mutter-rt's changes to the shell's JS: on, each one off when the
     shell's code differs, the deferred teardown of the overview and its
     views kept between openings, the closing's end after its last frame."""
-    if not UI_JS:
-        return
     patches = ev('%s?.stateObj?.patches ?? null' % UI_JS_EXT)
     if patches:
         keep_checks(patches)
@@ -1193,10 +1108,6 @@ def ui_js_checks():
     ev('(() => { const k = %s; if (k) { k.active = false; k.drop(); } return true; })()'
        % UI_JS_KEEP)
     time.sleep(1.5)
-    if os.environ.get('MUTTER_RT_UI_DEFER_OVERVIEW_TEARDOWN') == '0':
-        check(patches and patches.get('deferOverviewTeardown') == 'off (env)',
-              'ui js: the deferred overview teardown off by its switch: %s' % patches)
-        return
     check(patches and patches.get('deferOverviewTeardown') == 'on',
           'ui js: mutter-rt\'s extension loaded in the UI, its patches on: %s' % patches)
     if not patches or patches.get('deferOverviewTeardown') != 'on':
@@ -1293,10 +1204,6 @@ def shell_rt_checks():
     panel = collections.Counter(k for k, node in renders if node == 'panel')
     log('  ui shell: transition renders (hit, miss) per node: %s' %
         sorted(collections.Counter((node, k) for k, node in renders).items()))
-    if os.environ.get('MUTTER_RT_SHELL_TRANSITION_CACHE') == '0':
-        check(panel['hit'] == 0 and panel['miss'] > 2,
-              'ui shell: the transitions\' kept renders off by their switch: top bar %s' % dict(panel))
-        return
     # the first transition paints both of the top bar's nodes, every later
     # one (here: one per opening and closing) takes them
     check(panel['miss'] <= 2 and panel['hit'] >= 2,
@@ -1356,10 +1263,6 @@ def restyle_skip_check():
     check(styled, 'ui shell: a pseudo class a selector names above a widget restyles it, from a '
           'stylesheet loaded later too (red %s, back %s, blue %s)' % (r.get('red'), r.get('back'), r.get('blue')))
     skipped = [r.get(k) for k in ('unused', 'other', 'unusedClass')]
-    if os.environ.get('MUTTER_RT_SHELL_RESTYLE_SKIP') == '0':
-        check(all(x and x > 0 for x in skipped),
-              'ui shell: every pseudo class and class change restyles with the skip off: %s' % skipped)
-        return
     check(skipped == [0, 0, 0],
           'ui shell: pseudo classes and classes no selector can tell on a widget restyle nothing '
           '(unused, selected on another element only, unused class): %s' % skipped)
@@ -1401,10 +1304,6 @@ def label_skip_check():
           'ui shell: a shown dash label eases out at the closing and ends hidden (%s items, shown %s)'
           % (len(eases), shown))
     others = [e for i, e in enumerate(eases) if i != shown]
-    if os.environ.get('MUTTER_RT_SHELL_LABEL_SKIP') == '0':
-        check(others and all(e == 1 for e in others),
-              'ui shell: every hidden dash label eases at the closing with the skip off: %s' % others)
-        return
     check(others and not any(others),
           'ui shell: hidden dash labels are not eased at the closing: %s' % others)
 
@@ -1778,16 +1677,15 @@ ui_cmd = os.environ.get('UI_WRAP', '').split() + ['env', '-u', 'WAYLAND_DISPLAY'
           # (the container's): the cadence check
           '--force-animations']
 # mutter-rt's changes to the shell's JS (data/rt-ui-shell): a mode extension
-# of the UI (MUTTER_RT_UI_JS=0: none, the shell as it is)
-if UI_JS:
-    data = os.path.join(R, 'rt-ui-data')
-    mode = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                                        '..', '..', '..', 'data', 'rt-ui-shell',
-                                                        'rt-ui-shell-data.py'), '', data],
-                          capture_output=True, text=True, check=True).stdout.strip()
-    at = ui_cmd.index('/usr/bin/gnome-shell')
-    ui_cmd[at:at] = ['XDG_DATA_DIRS=%s:%s' % (data, os.environ.get('XDG_DATA_DIRS', '/usr/local/share:/usr/share'))]
-    ui_cmd += ['--mode=' + mode]
+# of the UI
+data = os.path.join(R, 'rt-ui-data')
+mode = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                    '..', '..', '..', 'data', 'rt-ui-shell',
+                                                    'rt-ui-shell-data.py'), '', data],
+                      capture_output=True, text=True, check=True).stdout.strip()
+at = ui_cmd.index('/usr/bin/gnome-shell')
+ui_cmd[at:at] = ['XDG_DATA_DIRS=%s:%s' % (data, os.environ.get('XDG_DATA_DIRS', '/usr/local/share:/usr/share'))]
+ui_cmd += ['--mode=' + mode]
 # UI_OWN_MONITORS=1: the UI's own virtual monitors (not the core's mirrored)
 # (env's assignments after its options: "env A=1 -u X" runs a command "-u")
 own_monitors = 1 if MONITOR_INDEX else 2 if os.environ.get('UI_OWN_MONITORS') == '1' else 0
@@ -1800,13 +1698,8 @@ core_env = dict(ENV, MUTTER_RT_UI_ANY_CLIENT='1', MUTTER_RT_UI_TIMEOUT_MS='10000
                 MUTTER_RT_UI_COMMAND=' '.join(ui_cmd), MUTTER_DEBUG='render')
 core_env.pop('WAYLAND_DISPLAY')
 if CLONES:
-    # the UI's MUTTER_RT_UI_CORE_CLONES from a file, read at each (re)start
-    CLONES_FLAG = os.path.join(R, 'core-clones')
     CLONES_DUMP = os.path.join(R, 'frames')
     os.makedirs(CLONES_DUMP)
-    open(CLONES_FLAG, 'w').write('1')
-    core_env['MUTTER_RT_UI_COMMAND'] = shlex.join(
-        ['sh', '-c', 'MUTTER_RT_UI_CORE_CLONES=$(cat %s) exec "$@"' % CLONES_FLAG, 'sh'] + ui_cmd)
     core_env['MUTTER_RT_CORE_FRAME_DUMP'] = CLONES_DUMP
 if KMS:
     if not SYSTEM_BUS:
@@ -2001,93 +1894,92 @@ try:
     # client reconnects: the core's seat loses its pointer and keyboard (the
     # session's virtual devices go) and gets them back; the shell takes
     # input again (the core makes the old wl_pointer and wl_keyboard inert)
-    if os.environ.get('MUTTER_RT_UI_LAYERS') != '0':
-        import dbus
-        sb = dbus.bus.BusConnection(ENV['DBUS_SESSION_BUS_ADDRESS'])
-        rd = dbus.Interface(sb.get_object('org.gnome.Mutter.RemoteDesktop',
-                                          '/org/gnome/Mutter/RemoteDesktop'),
-                            'org.gnome.Mutter.RemoteDesktop')
+    import dbus
+    sb = dbus.bus.BusConnection(ENV['DBUS_SESSION_BUS_ADDRESS'])
+    rd = dbus.Interface(sb.get_object('org.gnome.Mutter.RemoteDesktop',
+                                      '/org/gnome/Mutter/RemoteDesktop'),
+                        'org.gnome.Mutter.RemoteDesktop')
 
-        def rd_session():
-            s = dbus.Interface(sb.get_object('org.gnome.Mutter.RemoteDesktop',
-                                             rd.CreateSession()),
-                               'org.gnome.Mutter.RemoteDesktop.Session')
-            s.Start()
-            return s
+    def rd_session():
+        s = dbus.Interface(sb.get_object('org.gnome.Mutter.RemoteDesktop',
+                                         rd.CreateSession()),
+                           'org.gnome.Mutter.RemoteDesktop.Session')
+        s.Start()
+        return s
 
-        session = rd_session()
-        pos = ev('(() => { const a = Main.panel.statusArea.activities;'
-                 ' const [x, y] = a.get_transformed_position();'
-                 ' const [w, h] = a.get_transformed_size();'
-                 ' return [Math.round(x + w / 2), Math.round(y + h / 2)]; })()')
+    session = rd_session()
+    pos = ev('(() => { const a = Main.panel.statusArea.activities;'
+             ' const [x, y] = a.get_transformed_position();'
+             ' const [w, h] = a.get_transformed_size();'
+             ' return [Math.round(x + w / 2), Math.round(y + h / 2)]; })()')
 
-        def click():
-            session.NotifyPointerMotionRelative(-100000.0, -100000.0)
-            time.sleep(0.1)
-            session.NotifyPointerMotionRelative(float(pos[0]), float(pos[1]))
-            time.sleep(0.2)
-            session.NotifyPointerButton(0x110, True)   # BTN_LEFT
-            time.sleep(0.05)
-            session.NotifyPointerButton(0x110, False)
+    def click():
+        session.NotifyPointerMotionRelative(-100000.0, -100000.0)
+        time.sleep(0.1)
+        session.NotifyPointerMotionRelative(float(pos[0]), float(pos[1]))
+        time.sleep(0.2)
+        session.NotifyPointerButton(0x110, True)   # BTN_LEFT
+        time.sleep(0.05)
+        session.NotifyPointerButton(0x110, False)
 
-        def key(code):
-            session.NotifyKeyboardKeycode(code, True)
-            time.sleep(0.05)
-            session.NotifyKeyboardKeycode(code, False)
+    def key(code):
+        session.NotifyKeyboardKeycode(code, True)
+        time.sleep(0.05)
+        session.NotifyKeyboardKeycode(code, False)
 
-        # the session's virtual keyboard comes with its first key (its
-        # device, the seat's keyboard): a Shift first, before the overview
-        # (the first key in the overview: the third session below)
-        key(42)    # KEY_LEFTSHIFT
-        time.sleep(0.5)
-        click()
-        converge('pointer: a click on Activities opens the overview %s' % pos, 10,
-                 lambda c, u: u['overview'])
-        time.sleep(1)
-        click()
-        converge('pointer: a second click closes it', 10, lambda c, u: not u['overview'])
-        # the pointer off the panel (onto the desktop, the core's): the
-        # button under its last position loses its hover (the dock's labels
-        # stayed up otherwise)
-        time.sleep(0.5)
-        hover = 'Main.panel.statusArea.activities.hover'
-        converge('pointer: Activities hovered after the clicks', 5, lambda c, u: ev(hover))
-        session.NotifyPointerMotionRelative(400.0, 400.0)
-        converge('pointer: off the panel, Activities not hovered', 5, lambda c, u: not ev(hover))
-        session.Stop()
-        time.sleep(1)
-        session = rd_session()
-        key(42)
-        time.sleep(0.5)
-        click()
-        converge('pointer: a click after a new remote desktop session opens the overview', 10,
-                 lambda c, u: u['overview'])
-        time.sleep(1)
-        # the overview is modal: the core sends the keys to the shell's
-        # wl_keyboard (the Super key would not tell: it is the overlay_key
-        # event of the protocol). Opened here too, so that the check stands
-        # on its own when the click did not reach the shell
-        ev('Main.overview.show(), 1')
-        converge('keyboard: the overview open for Escape', 10, lambda c, u: u['overview'])
-        time.sleep(1)
-        key(1)    # KEY_ESC
-        converge('keyboard: Escape after a new session closes it', 10,
-                 lambda c, u: not u['overview'])
-        session.Stop()
-        # a session whose first key comes while the overview is open: its
-        # virtual keyboard comes then, the shell has the keyboard's focus
-        # (the core takes it again for the modal UI) and gets that key
-        time.sleep(1)
-        session = rd_session()
-        time.sleep(0.5)
-        click()
-        converge('pointer: a click in a session without a keyboard yet opens the overview', 10,
-                 lambda c, u: u['overview'])
-        time.sleep(1)
-        key(1)    # KEY_ESC, the session's first key
-        converge("keyboard: the session's first key, Escape, closes it", 10,
-                 lambda c, u: not u['overview'])
-        session.Stop()
+    # the session's virtual keyboard comes with its first key (its
+    # device, the seat's keyboard): a Shift first, before the overview
+    # (the first key in the overview: the third session below)
+    key(42)    # KEY_LEFTSHIFT
+    time.sleep(0.5)
+    click()
+    converge('pointer: a click on Activities opens the overview %s' % pos, 10,
+             lambda c, u: u['overview'])
+    time.sleep(1)
+    click()
+    converge('pointer: a second click closes it', 10, lambda c, u: not u['overview'])
+    # the pointer off the panel (onto the desktop, the core's): the
+    # button under its last position loses its hover (the dock's labels
+    # stayed up otherwise)
+    time.sleep(0.5)
+    hover = 'Main.panel.statusArea.activities.hover'
+    converge('pointer: Activities hovered after the clicks', 5, lambda c, u: ev(hover))
+    session.NotifyPointerMotionRelative(400.0, 400.0)
+    converge('pointer: off the panel, Activities not hovered', 5, lambda c, u: not ev(hover))
+    session.Stop()
+    time.sleep(1)
+    session = rd_session()
+    key(42)
+    time.sleep(0.5)
+    click()
+    converge('pointer: a click after a new remote desktop session opens the overview', 10,
+             lambda c, u: u['overview'])
+    time.sleep(1)
+    # the overview is modal: the core sends the keys to the shell's
+    # wl_keyboard (the Super key would not tell: it is the overlay_key
+    # event of the protocol). Opened here too, so that the check stands
+    # on its own when the click did not reach the shell
+    ev('Main.overview.show(), 1')
+    converge('keyboard: the overview open for Escape', 10, lambda c, u: u['overview'])
+    time.sleep(1)
+    key(1)    # KEY_ESC
+    converge('keyboard: Escape after a new session closes it', 10,
+             lambda c, u: not u['overview'])
+    session.Stop()
+    # a session whose first key comes while the overview is open: its
+    # virtual keyboard comes then, the shell has the keyboard's focus
+    # (the core takes it again for the modal UI) and gets that key
+    time.sleep(1)
+    session = rd_session()
+    time.sleep(0.5)
+    click()
+    converge('pointer: a click in a session without a keyboard yet opens the overview', 10,
+             lambda c, u: u['overview'])
+    time.sleep(1)
+    key(1)    # KEY_ESC, the session's first key
+    converge("keyboard: the session's first key, Escape, closes it", 10,
+             lambda c, u: not u['overview'])
+    session.Stop()
 
     # ---- core side ----
     apps['D'] = app('D')

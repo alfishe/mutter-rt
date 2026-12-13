@@ -30,6 +30,3 @@ gboolean meta_wayland_rt_ui_client_init (MetaWaylandCompositor *compositor);
  * core said it took their frame, µs */
 #define META_RT_UI_CORE_LEAD_US 1000
 
-/* MUTTER_RT_UI_CORE_LEAD's value, µs; unset or not valid:
- * META_RT_UI_CORE_LEAD_US */
-int64_t meta_rt_ui_core_lead_from_env (const char *value);

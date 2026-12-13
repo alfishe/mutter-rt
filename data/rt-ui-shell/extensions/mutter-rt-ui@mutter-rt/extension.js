@@ -48,7 +48,6 @@ export function mismatch(expected) {
 // next opening destroys what is left before it builds new ones
 // (prepareToEnterOverview, before _updateWorkspacesViews).
 class DeferOverviewTeardown {
-    static env = 'MUTTER_RT_UI_DEFER_OVERVIEW_TEARDOWN';
 
     constructor() {
         // keepOverviewViews when on: takes the closing's views instead
@@ -212,7 +211,6 @@ class DeferOverviewTeardown {
 // them at once. Works through deferOverviewTeardown (its hideOverview takes
 // the closing's views).
 class KeepOverviewViews {
-    static env = 'MUTTER_RT_UI_KEEP_OVERVIEW_VIEWS';
 
     constructor(ext) {
         this._ext = ext;
@@ -414,7 +412,6 @@ function stackIndices() {
 // else: they are destroyed and built anew. A change of monitors destroys
 // them at once.
 class KeepThumbnails {
-    static env = 'MUTTER_RT_UI_KEEP_THUMBNAILS';
 
     constructor() {
         this._boxes = new Set();
@@ -631,7 +628,6 @@ class KeepThumbnails {
 // concerned (_animationInProgress): show() and hide() behave as they do
 // during the animation, and _hideDone handles a show() as stock does.
 class DeferHideDone {
-    static env = 'MUTTER_RT_UI_DEFER_HIDE_DONE';
 
     constructor() {
         this._paintId = 0;
@@ -726,14 +722,10 @@ const PATCHES = {
 
 export default class MutterRtUiExtension extends Extension {
     enable() {
-        // name -> 'on', 'off (env)' or 'skipped: why'
+        // name -> 'on' or 'skipped: why'
         this.patches = {};
         this._on = {};
         for (const [name, Patch] of Object.entries(PATCHES)) {
-            if (GLib.getenv(Patch.env) === '0') {
-                this.patches[name] = 'off (env)';
-                continue;
-            }
             const patch = new Patch(this);
             let why;
             try {

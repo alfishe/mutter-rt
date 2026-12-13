@@ -13,13 +13,12 @@ come back: an image of the surface kept from an earlier size is picked
 again), and rt-cadence (BUILD/rt-cadence),
 started after it so that its window is on top (a window covered whole is
 not drawn and gets no frames), draws a frame per refresh for SECONDS (10).
-Per arm
-(RESIZE_ARMS, default "copy stock": MUTTER_RT_SHM_COPY unset or 0), from
+From
 rt-cadence's presentations while shm-resize ran: refreshes missed, the
 longest interval between two shown frames, and shm-resize's frames; the
 core's main thread CPU. RESIZE_PERF=fp|lbr|dwarf: perf records the core's
 main thread on the CPU (cycles) with call graphs of that kind
-(perf-ARM.data; lbr gets through the GL driver's generated code, which has
+(perf-copy.data; lbr gets through the GL driver's generated code, which has
 no frame pointers).
 Checks: each run happened; with the copier, it stayed on (no "shm copy
 failed": a copy refused by the GPU loses the device) and no CRITICAL. The
@@ -112,10 +111,8 @@ def run(name, copier):
     os.makedirs(os.path.join(d, 'run'), mode=0o700)
     env = dict(os.environ, XDG_RUNTIME_DIR=os.path.join(d, 'run'),
                GSETTINGS_SCHEMA_DIR=os.path.join(BUILD, 'schemas'))
-    for k in ('DISPLAY', 'WAYLAND_DISPLAY', 'MUTTER_RT_SHM_COPY'):
+    for k in ('DISPLAY', 'WAYLAND_DISPLAY'):
         env.pop(k, None)
-    if not copier:
-        env['MUTTER_RT_SHM_COPY'] = '0'
     bus = subprocess.Popen(['dbus-daemon', '--session', '--nofork', '--print-address=1'],
                            stdout=subprocess.PIPE, text=True, env=env)
     PROCS.append(bus)
@@ -180,7 +177,6 @@ def run(name, copier):
 
 shutil.rmtree(R, ignore_errors=True)
 os.makedirs(R)
-for arm in os.environ.get('RESIZE_ARMS', 'copy stock').split():
-    run(arm, arm != 'stock')
+run('copy', True)
 log('all passed' if not FAILED else 'failed: %s (logs: %s)' % (FAILED, R))
 sys.exit(1 if FAILED else 0)

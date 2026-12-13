@@ -58,9 +58,7 @@ typedef struct _MetaStageViewPrivate
   ClutterVirtualVblank vblank_limit;
   /* frames swapped, not yet presented, oldest first (NotifyPresentedClosure) */
   GQueue vblank_queue;
-  /* MUTTER_RT_VBLANK_TIMER=glib: a GLib timeout (ms resolution) */
-  guint vblank_source_id;
-  /* default: a timerfd (ns resolution), created on the first frame */
+  /* a timerfd (ns resolution), created on the first frame */
   VblankSource *vblank_source;
 
   /* frames shown by another process, not yet presented, oldest first
@@ -132,7 +130,6 @@ meta_stage_view_dispose (GObject *object)
   ClutterStageView *stage_view = CLUTTER_STAGE_VIEW (view);
 
   g_clear_handle_id (&priv->notify_presented_handle_id, g_source_remove);
-  g_clear_handle_id (&priv->vblank_source_id, g_source_remove);
   if (priv->vblank_source)
     {
       g_source_destroy ((GSource *) priv->vblank_source);
@@ -254,8 +251,6 @@ notify_presented_idle (gpointer user_data)
  * the clients ran as fast. Here a frame is presented at the next point of a
  * fixed grid of refresh intervals, at that time, like a display's vblank.
  *
- * MUTTER_RT_VIRTUAL_VBLANK=0 restores the stock behavior.
- *
  * Not a fixed grid, though: a display's vblank comes at its own phase, and a
  * client that draws on its own clock (a video player, at the refresh rate)
  * then waits for it. Its frame callbacks come when the compositor has
@@ -277,70 +272,17 @@ notify_presented_idle (gpointer user_data)
  * under half a refresh still gets one frame per refresh; a player's frames,
  * at the refresh rate with some jitter, are painted and presented when
  * committed.
- * MUTTER_RT_VBLANK_GRID=1 restores the fixed grid (A/B).
  *
  * The vblank is a timerfd with an absolute deadline in ns: a GLib timeout
  * wakes up to 1 ms late (poll() takes ms), a quarter of a refresh at 240 Hz,
  * and a late presentation makes the frame clock start the next frame late.
  * Measured at 240 Hz: presentation feedback 0.6 ms (p50) .. 1.2 ms (p99)
- * after the vblank with the GLib timeout. MUTTER_RT_VBLANK_TIMER=glib
- * restores it for A/B.
+ * after the vblank with a GLib timeout, 0.1-0.2 ms (p50) with the timerfd.
  *
  * Such a view is double buffered; MUTTER_DEBUG_TRIPLE_BUFFERING=auto
  * restores Ubuntu's default for A/B.
  */
-static gboolean
-virtual_vblank_enabled (void)
-{
-  static int enabled = -1;
-
-  if (enabled < 0)
-    enabled = g_strcmp0 (g_getenv ("MUTTER_RT_VIRTUAL_VBLANK"), "0") != 0;
-  return enabled;
-}
-
-static gboolean
-vblank_timer_glib (void)
-{
-  static int glib = -1;
-
-  if (glib < 0)
-    glib = g_strcmp0 (g_getenv ("MUTTER_RT_VBLANK_TIMER"), "glib") == 0;
-  return glib;
-}
-
-static gboolean
-vblank_grid (void)
-{
-  static int grid = -1;
-
-  if (grid < 0)
-    grid = g_strcmp0 (g_getenv ("MUTTER_RT_VBLANK_GRID"), "1") == 0;
-  return grid;
-}
-
 static void arm_virtual_vblank (MetaStageView *view);
-
-/* the vblank of the oldest queued frame: it is presented, the next is armed */
-static gboolean
-on_virtual_vblank (gpointer user_data)
-{
-  MetaStageView *view = META_STAGE_VIEW (user_data);
-  MetaStageViewPrivate *priv =
-    meta_stage_view_get_instance_private (view);
-  NotifyPresentedClosure *closure;
-
-  priv->vblank_source_id = 0;
-  closure = g_queue_pop_head (&priv->vblank_queue);
-  if (closure)
-    {
-      clutter_stage_view_notify_presented (closure->view, &closure->frame_info);
-      g_free (closure);
-    }
-  arm_virtual_vblank (view);
-
-  return G_SOURCE_REMOVE;
-}
 
 /* timerfd vblank: every expiry presents the frames whose vblank has come */
 static gboolean
@@ -411,34 +353,17 @@ arm_virtual_vblank (MetaStageView *view)
   MetaStageViewPrivate *priv =
     meta_stage_view_get_instance_private (view);
   NotifyPresentedClosure *head = g_queue_peek_head (&priv->vblank_queue);
-  GSource *source;
+  struct itimerspec spec = { 0 };
 
-  if (!vblank_timer_glib ())
+  if (!priv->vblank_source)
+    priv->vblank_source = create_vblank_source (view);
+  if (head)
     {
-      struct itimerspec spec = { 0 };
-
-      if (!priv->vblank_source)
-        priv->vblank_source = create_vblank_source (view);
-      if (head)
-        {
-          spec.it_value.tv_sec = head->vblank_ns / 1000000000;
-          spec.it_value.tv_nsec = head->vblank_ns % 1000000000;
-        }
-      /* 0 disarms; a deadline in the past expires at once */
-      timerfd_settime (priv->vblank_source->tfd, TFD_TIMER_ABSTIME, &spec, NULL);
-      return;
+      spec.it_value.tv_sec = head->vblank_ns / 1000000000;
+      spec.it_value.tv_nsec = head->vblank_ns % 1000000000;
     }
-
-  if (!head || priv->vblank_source_id)
-    return;
-
-  source = g_timeout_source_new (0);
-  g_source_set_ready_time (source, head->frame_info.presentation_time);
-  g_source_set_priority (source, G_PRIORITY_DEFAULT);
-  g_source_set_callback (source, on_virtual_vblank, view, NULL);
-  g_source_set_name (source, "[mutter] virtual vblank");
-  priv->vblank_source_id = g_source_attach (source, NULL);
-  g_source_unref (source);
+  /* 0 disarms; a deadline in the past expires at once */
+  timerfd_settime (priv->vblank_source->tfd, TFD_TIMER_ABSTIME, &spec, NULL);
 }
 
 /*
@@ -517,44 +442,14 @@ on_deferred_timeout (gpointer user_data)
  * other refresh (12-19 frames a transition where 23-31 pipelined, the
  * container, 1080p, two monitors), at the same latency. At 60 Hz serial
  * frames fit and pipelining showed slightly fewer frames: serial there.
- * MUTTER_RT_UI_PIPELINE=0|1: never, always (A/B); auto (default): above
- * UI_PIPELINE_MIN_HZ.
+ * Pipelined above UI_PIPELINE_MIN_HZ.
  */
 #define UI_PIPELINE_MIN_HZ 90.0f
 
 static gboolean
 ui_pipeline_allowed (float refresh_rate)
 {
-  static int mode = -2;  /* -1 auto, 0 never, 1 always */
-
-  if (mode == -2)
-    {
-      const char *s = g_getenv ("MUTTER_RT_UI_PIPELINE");
-
-      mode = g_strcmp0 (s, "0") == 0 ? 0 : g_strcmp0 (s, "1") == 0 ? 1 : -1;
-    }
-  if (mode >= 0)
-    return mode;
   return refresh_rate > UI_PIPELINE_MIN_HZ;
-}
-
-/*
- * The overview builds itself in its first frame (33-45 ms at 4K, 60 Hz; the
- * rest 4-6 ms): with clutter's estimate (the longest update of the last
- * second) every frame after it started right after the core took the one
- * before and waited about 10 ms for the core. A lone frame over the budget
- * may leave the estimate as it was (clutter-frame-clock-estimate.h): off by
- * default, it cost frames shown twice on the real pipeline for ~1.5 ms of
- * latency. MUTTER_RT_UI_LONE_OVERRUN=1: on (A/B).
- */
-static gboolean
-ui_skip_lone_overruns (void)
-{
-  static int skip = -1;
-
-  if (skip < 0)
-    skip = g_strcmp0 (g_getenv ("MUTTER_RT_UI_LONE_OVERRUN"), "1") == 0;
-  return skip;
 }
 
 /*
@@ -567,34 +462,15 @@ ui_skip_lone_overruns (void)
  * wait for the core (p50 10.6 ms at 144 Hz), so the transitions' max sits
  * at the two-refresh cap and gained nothing (closings' 2nd and 3rd
  * intervals doubled 6 in 48 on, 14 in 96 off).
- * MUTTER_RT_UI_TRANSITION_ESTIMATE=0: the ordinary estimate (A/B).
  */
-static gboolean
-ui_transition_estimate (void)
-{
-  static int on = -1;
-
-  if (on < 0)
-    on = g_strcmp0 (g_getenv ("MUTTER_RT_UI_TRANSITION_ESTIMATE"), "0") != 0;
-  return on;
-}
 
 /*
  * The overview's opening builds it in its first frame (28-42 ms at 60 Hz,
  * offscreens for icons' shadows and the like): its animations, started in
  * that frame, jumped two or three refreshes into their course at the second.
  * The first step of a UI timeline is now at most a refresh
- * (clutter-timeline-step.h). MUTTER_RT_TIMELINE_FIRST_STEP=0: stock (A/B).
+ * (clutter-timeline-step.h).
  */
-static gboolean
-ui_cap_timeline_first_step (void)
-{
-  static int cap = -1;
-
-  if (cap < 0)
-    cap = g_strcmp0 (g_getenv ("MUTTER_RT_TIMELINE_FIRST_STEP"), "0") != 0;
-  return cap;
-}
 
 void
 meta_stage_view_defer_fake_swap (MetaStageView *view,
@@ -623,15 +499,10 @@ meta_stage_view_defer_fake_swap (MetaStageView *view,
   pipelined = ui_pipeline_allowed (closure->frame_info.refresh_rate);
   clutter_frame_clock_set_triple_buffering_allowed (
     clutter_stage_view_get_frame_clock (clutter_view), pipelined);
-  clutter_frame_clock_set_skip_lone_overruns (
-    clutter_stage_view_get_frame_clock (clutter_view),
-    ui_skip_lone_overruns ());
   clutter_frame_clock_set_cap_timeline_first_step (
-    clutter_stage_view_get_frame_clock (clutter_view),
-    ui_cap_timeline_first_step ());
+    clutter_stage_view_get_frame_clock (clutter_view), TRUE);
   clutter_frame_clock_set_transition_estimate (
-    clutter_stage_view_get_frame_clock (clutter_view),
-    ui_transition_estimate () && !pipelined);
+    clutter_stage_view_get_frame_clock (clutter_view), !pipelined);
   closure->deferred_us = now_us;
   g_queue_push_tail (&priv->deferred_queue, closure);
   if (!priv->deferred_timeout_id)
@@ -686,7 +557,7 @@ meta_stage_view_perform_fake_swap (MetaStageView *view,
     .sequence = 0,
   };
 
-  if (virtual_vblank_enabled () && refresh_rate > 1.0)
+  if (refresh_rate > 1.0)
     {
       /* the exact period: at 240 Hz an interval rounded to µs drifts from
        * the rate the frame clock and the clients compute with */
@@ -697,31 +568,19 @@ meta_stage_view_perform_fake_swap (MetaStageView *view,
 
       if (priv->vblank_origin_ns == 0)
         priv->vblank_origin_ns = now_ns;
-      if (vblank_grid ())
-        {
-          /* the first grid point not before now, and after the one of the
-           * frame queued before: one frame per vblank, as a display flips */
-          n = (int64_t) ceil ((now_ns - priv->vblank_origin_ns) / interval_ns);
-          if (n <= priv->vblank_last_n)
-            n = priv->vblank_last_n + 1;
-          vblank_ns = priv->vblank_origin_ns + llround (n * interval_ns);
-        }
-      else
-        {
-          vblank_ns = clutter_virtual_vblank_time (&priv->vblank_limit, now_ns,
-                                                interval_ns);
-          /* the next frame: drawn when a client commits, if the rate allows */
-          clutter_frame_clock_set_earliest_presentation (
-            clutter_stage_view_get_frame_clock (clutter_view),
-            (int64_t) (clutter_virtual_vblank_earliest_ns (&priv->vblank_limit,
-                                                           interval_ns) / 1000),
-            (int64_t) (clutter_virtual_vblank_at_once_from_ns (&priv->vblank_limit,
-                                                               interval_ns) / 1000));
-          /* the refreshes since the first: a step over 1 is a skipped one */
-          n = llround ((vblank_ns - priv->vblank_origin_ns) / interval_ns);
-          if (n <= priv->vblank_last_n)
-            n = priv->vblank_last_n + 1;
-        }
+      vblank_ns = clutter_virtual_vblank_time (&priv->vblank_limit, now_ns,
+                                               interval_ns);
+      /* the next frame: drawn when a client commits, if the rate allows */
+      clutter_frame_clock_set_earliest_presentation (
+        clutter_stage_view_get_frame_clock (clutter_view),
+        (int64_t) (clutter_virtual_vblank_earliest_ns (&priv->vblank_limit,
+                                                       interval_ns) / 1000),
+        (int64_t) (clutter_virtual_vblank_at_once_from_ns (&priv->vblank_limit,
+                                                           interval_ns) / 1000));
+      /* the refreshes since the first: a step over 1 is a skipped one */
+      n = llround ((vblank_ns - priv->vblank_origin_ns) / interval_ns);
+      if (n <= priv->vblank_last_n)
+        n = priv->vblank_last_n + 1;
       priv->vblank_last_n = n;
 
       /* a display flips one frame per vblank: double buffering (see

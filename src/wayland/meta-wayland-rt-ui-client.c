@@ -86,7 +86,7 @@ typedef struct
 /* the most clones a layer passes to the core (9 int32 each in one message) */
 #define MAX_CLONES 100
 
-/* where a window clone's content lands in an above layer (MUTTER_RT_UI_CORE_CLONES):
+/* where a window clone's content lands in an above layer (the core draws it):
  * layer pixels, the clip in whole pixels */
 typedef struct
 {
@@ -116,7 +116,7 @@ struct _Layer
   int64_t queued_counter;        /* a frame done meanwhile (-1: none) */
   ShmBuf *queued;                /* its pixels, if a buffer was free */
   MtkRegion *queued_damage;
-  /* window clones the core draws (MUTTER_RT_UI_CORE_CLONES), ClonePlacement */
+  /* window clones the core draws, ClonePlacement */
   GArray *painting;              /* painted in the frame being drawn */
   GArray *clones;                /* in the layer's pixels as of the last frame */
   GArray *queued_clones;         /* the queued frame's */
@@ -163,10 +163,6 @@ struct _Client
   struct wl_shm *shm;
   struct zwp_linux_dmabuf_v1 *linux_dmabuf;
   gboolean layer_dmabuf;      /* layers in dmabufs (else wl_shm) */
-  gboolean core_paced;        /* the views' frames presented when the core takes them */
-  gboolean flip_queue;        /* a frame done while one is at the core waits (core paced) */
-  int64_t core_lead_us;       /* told so this long before it said */
-  gboolean core_clones;       /* the core draws window clones' content */
   struct wl_seat *seat;
   struct wl_pointer *pointer;
   struct wl_keyboard *keyboard;
@@ -973,7 +969,7 @@ shm_buf_release (void             *data,
     }
   /* (with a frame at the core, the queue commits the rest when it is taken) */
   if (b->layer && b->layer->source && !mtk_region_is_empty (b->layer->pending) &&
-      !(b->layer->client->flip_queue && b->layer->in_flight))
+      !b->layer->in_flight)
     layer_deliver (b->layer, b->layer->source, NULL);
 }
 
@@ -1331,7 +1327,7 @@ send_clones (Layer  *layer,
   struct wl_array array;
   guint i;
 
-  if (!layer->client->core_clones || !clones)
+  if (!clones)
     return;
   if (layer->sent_clones->len == clones->len &&
       memcmp (layer->sent_clones->data, clones->data,
@@ -1501,9 +1497,6 @@ find_layer (Client             *c,
  * aims to be done 1 ms (clutter's constant) before the next presentation,
  * and the core's next frame takes the layers about when this callback came
  * plus a refresh.
- *
- * MUTTER_RT_UI_PACING=virtual: the UI's own virtual vblank (A/B).
- * MUTTER_RT_UI_CORE_LEAD: the lead in µs (default META_RT_UI_CORE_LEAD_US).
  */
 typedef struct
 {
@@ -1511,24 +1504,6 @@ typedef struct
   MtkRectangle rect;
   int64_t frame_counter;
 } LayerFrame;
-
-int64_t
-meta_rt_ui_core_lead_from_env (const char *value)
-{
-  char *end = NULL;
-  gint64 lead;
-
-  if (!value || !*value)
-    return META_RT_UI_CORE_LEAD_US;
-  lead = g_ascii_strtoll (value, &end, 10);
-  if (end == value || *end || lead < 0 || lead > 100000)
-    {
-      g_warning ("mutter-rt UI: MUTTER_RT_UI_CORE_LEAD=%s: not µs (0..100000), %d instead",
-                 value, META_RT_UI_CORE_LEAD_US);
-      return META_RT_UI_CORE_LEAD_US;
-    }
-  return lead;
-}
 
 static ClutterStageView *
 view_at (Client             *c,
@@ -1561,7 +1536,7 @@ static gboolean request_layer_frame (Layer   *layer,
  * before before the core took it: the core showed one of the two, the frame
  * clock took the second as presented a refresh early, and the UI fell into
  * a rhythm of two frames every other refresh (measured at 60 Hz: overview
- * transitions at half the rate). MUTTER_RT_UI_FLIP_QUEUE=0: off (A/B).
+ * transitions at half the rate).
  */
 static void
 flip_queue_taken (Layer *layer)
@@ -1606,14 +1581,13 @@ layer_frame_done (void               *data,
   if (view && META_IS_STAGE_VIEW (view))
     meta_stage_view_present_deferred (META_STAGE_VIEW (view), lf->frame_counter,
                                       g_get_monotonic_time () -
-                                      c->core_lead_us);
-  if (c->flip_queue)
-    {
-      Layer *layer = find_layer (c, MUTTER_RT_UI_V1_LAYER_POSITION_ABOVE, &lf->rect);
+                                      META_RT_UI_CORE_LEAD_US);
+  {
+    Layer *layer = find_layer (c, MUTTER_RT_UI_V1_LAYER_POSITION_ABOVE, &lf->rect);
 
-      if (layer && layer->in_flight)
-        flip_queue_taken (layer);
-    }
+    if (layer && layer->in_flight)
+      flip_queue_taken (layer);
+  }
   g_free (lf);
 }
 
@@ -1622,7 +1596,7 @@ static const struct wl_callback_listener layer_frame_listener = {
 };
 
 /* the core taking LAYER's next commit (frame FRAME_COUNTER of its view)
- * presents the frame; FALSE if not paced by the core */
+ * presents the frame */
 static gboolean
 request_layer_frame (Layer   *layer,
                      int64_t  frame_counter)
@@ -1630,8 +1604,6 @@ request_layer_frame (Layer   *layer,
   Client *c = layer->client;
   LayerFrame *lf;
 
-  if (!c->core_paced)
-    return FALSE;
   lf = g_new0 (LayerFrame, 1);
   lf->client = c;
   lf->rect = layer->rect;
@@ -1650,8 +1622,6 @@ layer_update_clones (Layer           *layer,
   g_autoptr (GArray) clones = NULL;
   guint i;
 
-  if (!layer->client->core_clones)
-    return;
   clones = g_array_new (FALSE, FALSE, sizeof (ClonePlacement));
   for (i = 0; i < layer->clones->len; i++)
     {
@@ -1713,7 +1683,7 @@ ui_swap_hook (ClutterStageView *view,
       swap_region = full;
     }
   layer_update_clones (layer, swap_region);
-  if (c->flip_queue && layer->in_flight && layer->queued_counter < 0)
+  if (layer->in_flight && layer->queued_counter < 0)
     {
       /* the one before is at the core: this one waits (flip_queue_taken) */
       MtkRegion *damage = NULL;
@@ -1731,8 +1701,7 @@ ui_swap_hook (ClutterStageView *view,
     }
   layer_deliver (layer, framebuffer, swap_region);
   paced = request_layer_frame (layer, frame_counter);
-  if (c->flip_queue)
-    layer->in_flight = paced;
+  layer->in_flight = paced;
   /* an input region change without a new buffer */
   wl_surface_commit (layer->surface);
   flush (c);
@@ -1932,8 +1901,7 @@ mirror_actor (Client   *c,
 }
 
 /*
- * The core draws the content of window clones (MUTTER_RT_UI_CORE_CLONES=0:
- * the UI does, A/B).
+ * The core draws the content of window clones.
  * A clone painted into an above layer's view, axis aligned, paints a hole
  * instead of the window: the layer's pixels there are what is under the
  * clone times one minus the clone's alpha (DST * (1 - SRC_ALPHA), the
@@ -2007,7 +1975,7 @@ paint_hole (MetaRtWindowContent *wc,
   guint8 opacity;
   CoglColor color;
 
-  if (!c || !c->core_clones || !clutter_actor_is_in_clone_paint (actor) ||
+  if (!c || !clutter_actor_is_in_clone_paint (actor) ||
       !view || fb != clutter_stage_view_get_framebuffer (view))
     return FALSE;
   clutter_stage_view_get_layout (view, &view_rect);
@@ -2141,7 +2109,7 @@ set_content_texture (ClutterActor *actor,
 {
   g_autoptr (ClutterContent) content = NULL;
 
-  if (the_client && the_client->core_clones)
+  if (the_client)
     {
       ClutterContent *old = clutter_actor_get_content (actor);
 
@@ -2960,24 +2928,14 @@ setup_pixels_and_input (Client *c)
     clutter_backend_get_default_seat (meta_backend_get_clutter_backend (backend));
   MetaDisplay *display = client_display (c);
 
-  if (g_strcmp0 (g_getenv ("MUTTER_RT_UI_LAYERS"), "0") == 0)
-    return;  /* A/B: 2b only, the UI's pixels nowhere */
   if (!c->wl_compositor || !c->shm)
     {
       g_warning ("mutter-rt UI: the core offers no wl_compositor/wl_shm");
       return;
     }
-  /* layers in dmabufs, no copy through the CPU; MUTTER_RT_UI_LAYER_DMABUF=0:
-   * wl_shm (A/B) */
-  c->layer_dmabuf = c->linux_dmabuf &&
-                    g_strcmp0 (g_getenv ("MUTTER_RT_UI_LAYER_DMABUF"), "0") != 0;
-  c->core_paced = g_strcmp0 (g_getenv ("MUTTER_RT_UI_PACING"), "virtual") != 0;
-  c->flip_queue = c->core_paced &&
-                  g_strcmp0 (g_getenv ("MUTTER_RT_UI_FLIP_QUEUE"), "0") != 0;
-  c->core_lead_us = meta_rt_ui_core_lead_from_env (g_getenv ("MUTTER_RT_UI_CORE_LEAD"));
-  c->core_clones = g_strcmp0 (g_getenv ("MUTTER_RT_UI_CORE_CLONES"), "0") != 0;
-  if (c->core_clones)
-    g_message ("mutter-rt UI: window clones drawn by the core");
+  /* layers in dmabufs, no copy through the CPU (wl_shm if the core takes
+   * none or they cannot be made here) */
+  c->layer_dmabuf = c->linux_dmabuf != NULL;
   clutter_stage_set_clear_transparent (stage, TRUE);
   clutter_stage_set_redraw_hook (stage, ui_redraw_hook, c);
   meta_rt_ui_set_swap_hook (ui_swap_hook);

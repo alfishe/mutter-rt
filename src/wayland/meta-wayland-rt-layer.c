@@ -14,8 +14,7 @@
  * the UI's frames as the user sees them, and how long they took to show
  * (tools/verification/shell-ui).
  *
- * Window clones (mutter_rt_layer_v1.set_clones, the UI's
- * MUTTER_RT_UI_CORE_CLONES): an above layer's clones are drawn by an actor
+ * Window clones (mutter_rt_layer_v1.set_clones): an above layer's clones are drawn by an actor
  * just below the layer's, each window's current buffer at the clone's
  * place, unpremultiplied and opaque where it is not fully transparent (the
  * UI's pixels there are the backdrop times one minus the clone's alpha).

@@ -60,17 +60,12 @@
 
 #endif /* defined (HAVE_EGL) */
 
-/* MUTTER_RT_TEXTURE_POOL=0: every texture gets a new GL texture, as in
- * stock (A/B). Without glClearTexImage (GL 4.4, ARB/EXT_clear_texture) a
- * pooled texture could not start cleared as a new one does: no pool. */
+/* Without glClearTexImage (GL 4.4, ARB/EXT_clear_texture) a pooled texture
+ * could not start cleared as a new one does: no pool. */
 static gboolean
 texture_pool_enabled (CoglContext *ctx)
 {
-  static int enabled = -1;
-
-  if (enabled < 0)
-    enabled = g_strcmp0 (g_getenv ("MUTTER_RT_TEXTURE_POOL"), "0") != 0;
-  return enabled && ctx->glClearTexImage != NULL;
+  return ctx->glClearTexImage != NULL;
 }
 
 static void
