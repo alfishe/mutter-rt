@@ -1200,6 +1200,7 @@ def shell_rt_checks():
             log('  ui shell: the stock gnome-shell, no gnome-shell-rt checks')
         return
     restyle_skip_check()
+    restyle_copy_check()
     label_skip_check()
     panel = collections.Counter(k for k, node in renders if node == 'panel')
     log('  ui shell: transition renders (hit, miss) per node: %s' %
@@ -1266,6 +1267,96 @@ def restyle_skip_check():
     check(skipped == [0, 0, 0],
           'ui shell: pseudo classes and classes no selector can tell on a widget restyle nothing '
           '(unused, selected on another element only, unused class): %s' % skipped)
+
+
+# a parent with leaves, one target and a deeper target under a box: the
+# class rt-copy-on, named above the targets only, added and removed; the
+# targets' and a leaf's colours read back, a leaf's own pseudo class added
+# while the parent has the class (its new node's parent chain must have
+# it). Then the cost on fresh subtrees of leaves with classes of their own
+# (a node is matched once, then interned): the class added with
+# add_style_class_name (descendants no selector naming it can select keep
+# their matched properties) and with set_style_class_name (no cause: every
+# descendant matched, as stock)
+RESTYLE_COPY_JS = r'''
+(() => {
+  const St = imports.gi.St, Gio = imports.gi.Gio, GLib = imports.gi.GLib;
+  const theme = St.ThemeContext.get_for_stage(global.stage).get_theme();
+  const f = Gio.File.new_for_path('%s/restyle-copy.css');
+  theme.load_stylesheet(f);
+  const parent = new St.BoxLayout({style_class: 'rt-copy-parent', x: -4000, y: -4000});
+  const target = new St.Label({style_class: 'rt-copy-target', text: 't'});
+  const box = new St.BoxLayout();
+  const deep = new St.Label({style_class: 'rt-copy-deep', text: 'd'});
+  box.add_child(deep);
+  parent.add_child(target);
+  parent.add_child(box);
+  const leaves = [];
+  for (let i = 0; i < 20; i++) {
+    const l = new St.Label({style_class: 'rt-copy-leaf rt-copy-l' + i, text: 'l'});
+    leaves.push(l);
+    parent.add_child(l);
+  }
+  Main.uiGroup.add_child(parent);
+  for (const a of [target, deep, ...leaves]) a.get_theme_node().get_foreground_color();
+  const col = a => { const c = a.get_theme_node().get_foreground_color(); return [c.red, c.green, c.blue].join(','); };
+  const r = {};
+  r.leafBefore = col(leaves[0]);
+  parent.add_style_class_name('rt-copy-on');
+  r.target = col(target); r.deep = col(deep); r.leaf = col(leaves[0]);
+  leaves[1].add_style_pseudo_class('rtpick');
+  r.picked = col(leaves[1]);
+  leaves[1].remove_style_pseudo_class('rtpick');
+  parent.remove_style_class_name('rt-copy-on');
+  r.targetBack = col(target); r.deepBack = col(deep);
+  parent.destroy();
+  // the cost is a node's first match (interned nodes are kept): fresh
+  // subtrees, leaves of their own classes, one change each, the best of 3
+  const fresh = tag => {
+    const p = new St.BoxLayout({style_class: 'rt-copy-parent', x: -4000, y: -4000});
+    for (let i = 0; i < %d; i++)
+      p.add_child(new St.Label({style_class: 'rt-copy-leaf rt-copy-' + tag + '-' + i, text: 'l'}));
+    Main.uiGroup.add_child(p);
+    for (const c of p.get_children()) c.get_theme_node().get_foreground_color();
+    return p;
+  };
+  const time = (tag, fn) => { let best = 1e9;
+    for (let k = 0; k < 3; k++) { const p = fresh(tag + k); const t0 = GLib.get_monotonic_time(); fn(p);
+      best = Math.min(best, GLib.get_monotonic_time() - t0); p.destroy(); }
+    return best; };
+  r.addUs = time('a', p => p.add_style_class_name('rt-copy-on'));
+  r.setUs = time('s', p => p.set_style_class_name('rt-copy-parent rt-copy-on'));
+  theme.unload_stylesheet(f);
+  return JSON.stringify(r);
+})()
+'''
+
+
+def restyle_copy_check():
+    """gnome-shell-rt: a class added to or removed from a widget restyles
+    its subtree, but descendants that no selector naming the class can
+    select keep their matched properties instead of matching every selector
+    again (the dock's container gaining and losing .overview, selected only
+    on the dock's background, restyled its 165 widgets: 9-35 ms at the
+    first opening and closing). The descendants it selects, deeper ones
+    too, change; a leaf's later restyle sees the class above it."""
+    with open(os.path.join(R, 'restyle-copy.css'), 'w') as f:
+        f.write('.rt-copy-parent.rt-copy-on .rt-copy-target { color: rgb(255, 0, 0); }\n'
+                '.rt-copy-parent.rt-copy-on .rt-copy-deep { color: rgb(0, 255, 0); }\n'
+                '.rt-copy-parent.rt-copy-on .rt-copy-leaf:rtpick { color: rgb(0, 0, 255); }\n')
+    r = json.loads(ev(RESTYLE_COPY_JS % (R, 600)) or '{}')
+    log('  ui shell: restyle below a class change: %s' % r)
+    check(r.get('target') == '255,0,0' and r.get('deep') == '0,255,0' and r.get('picked') == '0,0,255'
+          and r.get('leaf') == r.get('leafBefore') and r.get('targetBack') not in (None, '255,0,0')
+          and r.get('deepBack') not in (None, '0,255,0'),
+          'ui shell: a class a selector names above widgets restyles them, deeper ones too, and a '
+          'leaf\'s own later change sees it (target %s, deep %s, picked %s, leaf %s, back %s %s)' %
+          (r.get('target'), r.get('deep'), r.get('picked'), r.get('leaf'), r.get('targetBack'),
+           r.get('deepBack')))
+    add, full = r.get('addUs', 0), r.get('setUs', 0)
+    check(full > 0 and add < full * 0.6,
+          'ui shell: descendants a class cannot select keep their matched properties: 600 leaves '
+          'restyled in %d us, matched again (set_style_class_name) in %d us' % (add, full))
 
 
 LABEL_JS = r'''(() => {
