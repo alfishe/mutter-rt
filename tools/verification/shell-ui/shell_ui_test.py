@@ -1424,10 +1424,11 @@ COPY_COUNT_JS = r'''(() => {
 
 
 def layout_copy_check():
-    """gnome-shell-rt: the overview's workspace layout makes no boxed copies
-    per frame of a transition (its preferred size read the work area through
-    a copy, its allocation kept a copy of the copy the getter returns): none
-    from workspace.js through a closing."""
+    """gnome-shell-rt: the overview's layouts make no boxed copies per frame
+    of a transition: none from workspace.js (its preferred size read the
+    work area through a copy, its allocation kept a copy of the copy the
+    getter returns), overviewControls.js and workspacesView.js (each state's
+    workspaces box was a copy of the allocation box) through a closing."""
     ev('Main.overview.show()')
     converge('overview open (layout copies)', 10, lambda c, u: u['overview'])
     time.sleep(1)
@@ -1438,9 +1439,9 @@ def layout_copy_check():
                         or '{}')
     log('  ui shell: boxed copies from JS through a closing, per file: %s' % counts)
     check(counts.get('other', 0) >= 1, 'ui shell: the copy count sees a copy made from JS: %s' % counts)
-    check(counts.get('workspace.js', 0) == 0,
-          'ui shell: the workspace layout makes no boxed copies through a closing: %s'
-          % counts.get('workspace.js', 0))
+    for f in ('workspace.js', 'overviewControls.js', 'workspacesView.js'):
+        check(counts.get(f, 0) == 0,
+              'ui shell: %s makes no boxed copies through a closing: %s' % (f, counts.get(f, 0)))
 
 
 # ---- KMS outputs (--kms): vkms hot plug, the core's DisplayConfig ----
