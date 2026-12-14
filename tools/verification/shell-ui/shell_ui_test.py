@@ -1202,6 +1202,7 @@ def shell_rt_checks():
     restyle_skip_check()
     restyle_copy_check()
     label_skip_check()
+    layout_copy_check()
     panel = collections.Counter(k for k, node in renders if node == 'panel')
     log('  ui shell: transition renders (hit, miss) per node: %s' %
         sorted(collections.Counter((node, k) for k, node in renders).items()))
@@ -1397,6 +1398,49 @@ def label_skip_check():
     others = [e for i, e in enumerate(eases) if i != shown]
     check(others and not any(others),
           'ui shell: hidden dash labels are not eased at the closing: %s' % others)
+
+
+# the boxed copies (Mtk.Rectangle, Clutter.ActorBox) made from JS, counted
+# per calling file (the stack's first frame): installed, one copy of our own
+# (the counting works), the overview's closing, removed at RT_COPY_STOP
+COPY_COUNT_JS = r'''(() => {
+  const counts = {}, orig = [];
+  for (const proto of [imports.gi.Mtk.Rectangle.prototype, imports.gi.Clutter.ActorBox.prototype]) {
+    const copy = proto.copy;
+    orig.push([proto, copy]);
+    proto.copy = function (...a) {
+      const m = /@(resource:\/\/\/\S+?\.js):/.exec(new Error().stack.split('\n')[1] || '');
+      const k = m ? m[1].replace(/.*\//, '') : 'other';
+      counts[k] = (counts[k] || 0) + 1;
+      return copy.apply(this, a);
+    };
+  }
+  new (imports.gi.Mtk.Rectangle)().copy();
+  global._rtCopyCounts = counts;
+  global._rtCopyStop = () => orig.forEach(([p, c]) => (p.copy = c));
+  Main.overview.hide();
+  return true;
+})()'''
+
+
+def layout_copy_check():
+    """gnome-shell-rt: the overview's workspace layout makes no boxed copies
+    per frame of a transition (its preferred size read the work area through
+    a copy, its allocation kept a copy of the copy the getter returns): none
+    from workspace.js through a closing."""
+    ev('Main.overview.show()')
+    converge('overview open (layout copies)', 10, lambda c, u: u['overview'])
+    time.sleep(1)
+    ev(COPY_COUNT_JS)
+    converge('overview closed (layout copies)', 10, lambda c, u: not u['overview'])
+    time.sleep(0.3)
+    counts = json.loads(ev('(() => { global._rtCopyStop(); return JSON.stringify(global._rtCopyCounts); })()')
+                        or '{}')
+    log('  ui shell: boxed copies from JS through a closing, per file: %s' % counts)
+    check(counts.get('other', 0) >= 1, 'ui shell: the copy count sees a copy made from JS: %s' % counts)
+    check(counts.get('workspace.js', 0) == 0,
+          'ui shell: the workspace layout makes no boxed copies through a closing: %s'
+          % counts.get('workspace.js', 0))
 
 
 # ---- KMS outputs (--kms): vkms hot plug, the core's DisplayConfig ----
