@@ -1989,11 +1989,13 @@ try:
     # the shell, maximized and kept at the bottom of its layer): the mirrors'
     # stacking leaves it there, under a fullscreen window, which then hides
     # the panel (and the dock) as in a stock session
-    ev('(() => { const L = new imports.gi.Gio.SubprocessLauncher({flags: 0});'
-       ' L.setenv("RT_CADENCE_TITLE", "local", true);'
-       ' global._rtLocal = imports.gi.Meta.WaylandClient.new(global.context, L);'
-       ' global._rtLocalP = global._rtLocal.spawnv(global.display, [%s, "900"]); return true; })()'
-       % json.dumps(os.path.join(B, 'rt-cadence')))
+    spawn_local_js = ('(() => { const L = new imports.gi.Gio.SubprocessLauncher({flags: 0});'
+                      ' L.setenv("RT_CADENCE_TITLE", "local", true);'
+                      ' global._rtLocalL = L;'
+                      ' global._rtLocal = imports.gi.Meta.WaylandClient.new(global.context, L);'
+                      ' global._rtLocalP = global._rtLocal.spawnv(global.display, [%s, "900"]);'
+                      ' return true; })()' % json.dumps(os.path.join(B, 'rt-cadence')))
+    ev(spawn_local_js)
     local = 'global.display.list_all_windows().find(w => w.title == "local")'
     # shown, not only managed: on its first show mutter stacks a new window
     # on top or under the focus window (window.c, showing_for_first_time),
@@ -2017,8 +2019,29 @@ try:
               else False, 'fullscreen: the UI\'s own window stays under the mirrors: %s' % (u and u['stack']))
         if r is None and u:
             log('  inFullscreen %s, panel visible %s' % (u['infs'], u['panel']))
+    # the UI's own window focused in the UI (the core's focus stays): when it
+    # goes, mutter's default focus is the core's focus window, which the
+    # core does not send again
+    ev('(() => { const w = %s; w && w.focus(global.get_current_time()); return true; })()' % local)
+    check(ev('(() => { const f = global.display.focus_window; return !!f && f.title == "local"; })()'),
+          'the UI\'s own window takes the UI\'s focus')
+    # the launcher kept (as by an extension that launched it): its copy of
+    # the client's socket closed at the spawn, the client's death hangs it
+    # up at once (not at the launcher's garbage collection, 7-10 s later),
+    # and the UI's focus is the core's again (converge compares them)
     ev('global._rtLocalP && global._rtLocalP.force_exit()')
-    converge('the UI\'s window gone', 10, lambda c, u: '+local' not in u['stack'])
+    converge('the UI\'s window gone with its client (launcher kept)', 5,
+             lambda c, u: '+local' not in u['stack'])
+    # once more: from the second time on the core's focus does not change
+    # with the UI's own window (the first time it did), and nothing came
+    # back to set the UI's (left at none)
+    ev(spawn_local_js)
+    if converge('a window of the UI\'s own again', 20,
+                lambda c, u: '+local' in u['stack'] and ev(shown_js)) is not None:
+        ev('(() => { const w = %s; w && w.focus(global.get_current_time()); return true; })()' % local)
+        ev('global._rtLocalP && global._rtLocalP.force_exit()')
+        converge('the UI\'s focused window gone again: the UI\'s focus is the core\'s', 5,
+                 lambda c, u: '+local' not in u['stack'])
     req('C', 'w.unmake_fullscreen()', 'unfullscreen', lambda c, u: not ui_win(u, 'C')['fs'])
     req('A', 'w.make_above()', 'above', lambda c, u: ui_win(u, 'A')['above'])
     req('A', 'w.unmake_above()', 'unabove', lambda c, u: not ui_win(u, 'A')['above'])

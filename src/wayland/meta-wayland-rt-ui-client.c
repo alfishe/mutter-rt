@@ -231,6 +231,13 @@ backend_window_request (gpointer          proxy,
       mutter_rt_mirror_window_v1_activate (p, (uint32_t) a);
       break;
     case META_MIRROR_REQUEST_FOCUS:
+      /* the core's focus already: it sends no change back, so the UI's
+       * focus is set here (else it stays where mutter left it: none after
+       * a focused window of the UI's own was unmanaged) */
+      if (win->id == win->client->focus && win->window &&
+          !win->window->unmanaging &&
+          win->window->display->focus_window != win->window)
+        meta_display_update_focus_window (win->window->display, win->window);
       mutter_rt_mirror_window_v1_focus (p, (uint32_t) a);
       break;
     case META_MIRROR_REQUEST_WORKSPACE:
