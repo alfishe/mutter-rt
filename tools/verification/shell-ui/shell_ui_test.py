@@ -1203,6 +1203,7 @@ def shell_rt_checks():
     restyle_copy_check()
     label_skip_check()
     layout_copy_check()
+    paint_state_check()
     panel = collections.Counter(k for k, node in renders if node == 'panel')
     log('  ui shell: transition renders (hit, miss) per node: %s' %
         sorted(collections.Counter((node, k) for k, node in renders).items()))
@@ -1358,6 +1359,73 @@ def restyle_copy_check():
     check(full > 0 and add < full * 0.6,
           'ui shell: descendants a class cannot select keep their matched properties: 600 leaves '
           'restyled in %d us, matched again (set_style_class_name) in %d us' % (add, full))
+
+
+# a parent with a child whose background is prerendered (a gradient), on
+# screen; classes of the parent toggled, each change then a frame
+PAINT_STATE_JS = r'''
+(() => {
+  const St = imports.gi.St, Gio = imports.gi.Gio;
+  const theme = St.ThemeContext.get_for_stage(global.stage).get_theme();
+  const f = Gio.File.new_for_path('%s/paint-state.css');
+  theme.load_stylesheet(f);
+  const parent = new St.BoxLayout({style_class: 'rt-ps-parent', x: 40, y: 200});
+  const child = new St.Widget({style_class: 'rt-ps-child', width: 60, height: 30});
+  parent.add_child(child);
+  Main.uiGroup.add_child(parent);
+  global._rtPs = {theme, f, parent, child};
+  return true;
+})()
+'''
+
+
+def paint_state_check():
+    """gnome-shell-rt: a widget whose style changes to a node that paints
+    the same keeps its paint state (the panel's buttons under the top bar's
+    :overview at every opening and closing: the quick settings button's
+    background was prerendered again through cairo in each transition's
+    first frame); a change that paints differently makes it again, a
+    background image only one node has too (st_theme_node_paint_equal
+    counts that as equal)."""
+    with open(os.path.join(R, 'paint-state.svg'), 'w') as f:
+        f.write('<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">'
+                '<rect width="8" height="8" fill="#c03"/></svg>\n')
+    with open(os.path.join(R, 'paint-state.css'), 'w') as f:
+        f.write('.rt-ps-child { border-radius: 6px; background-gradient-direction: vertical;\n'
+                '  background-gradient-start: rgb(40, 80, 120); background-gradient-end: rgb(10, 20, 30); }\n'
+                '.rt-ps-parent.rt-ps-same .rt-ps-child { color: rgb(255, 0, 0); }\n'
+                '.rt-ps-parent.rt-ps-color .rt-ps-child { background-gradient-end: rgb(0, 255, 0); }\n'
+                '.rt-ps-parent.rt-ps-img .rt-ps-child { background-image: url("%s/paint-state.svg"); }\n' % R)
+    core = os.path.join(R, 'core.log')
+
+    def states():
+        return re.findall(r'mutter-rt: paint state (kept|rendered) \[\S+ StWidget\S*\.rt-ps-child',
+                          open(core, errors='replace').read())
+
+    def step(js):
+        n = len(states())
+        ev('(() => { const p = global._rtPs; %s; p.child.queue_redraw(); return true; })()' % js)
+        time.sleep(0.4)
+        return dict(collections.Counter(states()[n:]))
+
+    n = len(states())
+    ev(PAINT_STATE_JS % R)
+    time.sleep(0.4)
+    r = {'first': dict(collections.Counter(states()[n:]))}
+    for cls in ('same', 'color', 'img'):
+        r[cls] = step("p.parent.add_style_class_name('rt-ps-%s')" % cls)
+        r[cls + 'Back'] = step("p.parent.remove_style_class_name('rt-ps-%s')" % cls)
+    ev('(() => { const p = global._rtPs; p.parent.destroy(); p.theme.unload_stylesheet(p.f); '
+       'delete global._rtPs; return true; })()')
+    log('  ui shell: the child\'s paint states (kept, rendered) per change of its parent: %s' % r)
+    check(r['first'].get('rendered', 0) >= 1,
+          'ui shell: the paint state check\'s widget painted: %s' % r['first'])
+    check(all(r[k].get('kept', 0) >= 1 and not r[k].get('rendered') for k in ('same', 'sameBack')),
+          'ui shell: a style change to a node that paints the same keeps the paint state: %s, back %s'
+          % (r['same'], r['sameBack']))
+    check(all(r[k].get('rendered', 0) >= 1 and not r[k].get('kept') for k in ('color', 'img')),
+          'ui shell: a style change that paints differently makes the paint state again (another '
+          'gradient %s, a background image %s)' % (r['color'], r['img']))
 
 
 LABEL_JS = r'''(() => {
@@ -1804,9 +1872,10 @@ ui_cmd = os.environ.get('UI_WRAP', '').split() + ['env', '-u', 'WAYLAND_DISPLAY'
           'DBUS_SESSION_BUS_ADDRESS=' + UI_BUS,
           'DBUS_SYSTEM_BUS_ADDRESS=' + ENV['DBUS_SYSTEM_BUS_ADDRESS'],
           'LD_LIBRARY_PATH=' + ':'.join(libdirs),
-          # gnome-shell-rt: its theme node transitions' renders logged (shell_rt_checks)
+          # gnome-shell-rt: its theme node transitions' renders and its widgets'
+          # paint states logged (shell_rt_checks)
           'MUTTER_RT_SHELL_DEBUG=' + ','.join(filter(None, [os.environ.get('MUTTER_RT_SHELL_DEBUG'),
-                                                           'transitions'])),
+                                                           'transitions', 'paint-states'])),
           '/usr/bin/gnome-shell', '--headless', '--wayland', '--no-x11', '--unsafe-mode',
           '--wayland-display=rt-ui',
           # the shell's animations, which it turns off on software rendering
