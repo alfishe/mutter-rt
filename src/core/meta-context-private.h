@@ -86,3 +86,9 @@ void meta_context_set_trace_file (MetaContext *context,
 #endif
 
 MetaDebugControl * meta_context_get_debug_control (MetaContext *context);
+
+typedef int64_t (* MetaMainLoopHoldFunc) (gpointer data);
+
+void meta_context_set_main_loop_hold (MetaContext          *context,
+                                      MetaMainLoopHoldFunc  func,
+                                      gpointer              data);

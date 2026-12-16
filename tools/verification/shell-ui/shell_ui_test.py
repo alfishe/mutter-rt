@@ -669,6 +669,44 @@ def switch_done(timeout=5):
     return False
 
 
+HOLD_LOW_JS = r'''
+(() => {
+  const GLib = imports.gi.GLib;
+  const r = global._rtHold = {start: 0, shown: 0, low: 0};
+  const id = Main.overview.connect('shown', () => {
+    r.shown = GLib.get_monotonic_time();
+    Main.overview.disconnect(id);
+  });
+  Main.overview.show();
+  r.start = GLib.get_monotonic_time();
+  GLib.timeout_add(GLib.PRIORITY_LOW, 30, () => {
+    r.low = GLib.get_monotonic_time();
+    return GLib.SOURCE_REMOVE;
+  });
+  return true;
+})()
+'''
+
+
+def hold_low_check():
+    """The UI's main loop holds its least urgent sources (GJS's full garbage
+    collection among them) while an animation runs: a G_PRIORITY_LOW
+    timeout due 30 ms into the overview's opening runs after it is shown,
+    not in the middle of it (and within the hold's limit, 1 s)."""
+    ev(HOLD_LOW_JS)
+    converge('overview open (hold)', 10, lambda c, u: u['overview'])
+    time.sleep(0.5)
+    r = ev('global._rtHold')
+    ok = r and r['shown'] and r['low']
+    check(ok and r['low'] >= r['shown'] and r['low'] - r['start'] < 1500000,
+          'hold: a low-priority source due during the opening runs after it '
+          '(due at +30 ms, shown at +%.0f ms, ran at +%.0f ms)' % (
+              (r['shown'] - r['start']) / 1e3 if ok else -1,
+              (r['low'] - r['start']) / 1e3 if ok else -1))
+    ev('Main.overview.hide()')
+    converge('overview closed (hold)', 10, lambda c, u: not u['overview'])
+
+
 def overview_cadence():
     refresh = 1e6 / RATE
     tol = TOL_GPU if have_gpu() else TOL_SW
@@ -2112,6 +2150,7 @@ try:
     layers_dmabuf()
     overview_cadence()
     closing_after_open()
+    hold_low_check()
     ui_js_checks()
     shell_rt_checks()
 

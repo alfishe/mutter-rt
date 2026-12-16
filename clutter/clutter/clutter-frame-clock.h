@@ -126,6 +126,12 @@ CLUTTER_EXPORT
 gboolean clutter_frame_clock_get_cap_timeline_first_step (ClutterFrameClock *frame_clock);
 
 CLUTTER_EXPORT
+int64_t clutter_frame_clock_get_dispatch_time_us (ClutterFrameClock *frame_clock);
+
+CLUTTER_EXPORT
+gboolean clutter_frame_clock_has_timelines (ClutterFrameClock *frame_clock);
+
+CLUTTER_EXPORT
 void clutter_frame_clock_set_deadline_evasion (ClutterFrameClock *frame_clock,
                                                int64_t            deadline_evasion_us);
 

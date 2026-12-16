@@ -1623,6 +1623,25 @@ clutter_frame_clock_get_cap_timeline_first_step (ClutterFrameClock *frame_clock)
   return frame_clock->cap_timeline_first_step;
 }
 
+/*
+ * mutter-rt: when the next frame is dispatched (CLOCK_MONOTONIC, µs), -1
+ * when none is scheduled (clutter-main-loop-gate.h).
+ */
+int64_t
+clutter_frame_clock_get_dispatch_time_us (ClutterFrameClock *frame_clock)
+{
+  return g_source_get_ready_time (frame_clock->source);
+}
+
+/*
+ * mutter-rt: whether timelines run on the frame clock (an animation).
+ */
+gboolean
+clutter_frame_clock_has_timelines (ClutterFrameClock *frame_clock)
+{
+  return frame_clock->timelines != NULL;
+}
+
 static void
 clutter_frame_clock_class_init (ClutterFrameClockClass *klass)
 {

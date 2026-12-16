@@ -35,6 +35,7 @@
 #include "backends/meta-backend-private.h"
 #include "backends/meta-egl.h"
 #include "backends/meta-logical-monitor.h"
+#include "backends/meta-renderer.h"
 #include "backends/meta-monitor-manager-private.h"
 #include "backends/meta-stage-view-private.h"
 #include "backends/meta-virtual-monitor.h"
@@ -49,6 +50,7 @@
 #include "compositor/compositor-private.h"
 #include "compositor/meta-window-actor-private.h"
 #include "core/display-private.h"
+#include "core/meta-context-private.h"
 #include "core/meta-workspace-manager-private.h"
 #include "core/stack.h"
 #include "core/window-mirror.h"
@@ -199,6 +201,7 @@ struct _Client
   int ws_pending;
   int ws_acked;
 
+  int64_t held_since_us;      /* animating since (hold_low_until) */
 };
 
 static Client *the_client;
@@ -2992,6 +2995,53 @@ context_started_cb (MetaContext *context,
   g_message ("mutter-rt UI: connected to the core");
 }
 
+/* the longest the least urgent sources wait while animations run */
+#define HOLD_LOW_MAX_US 1000000
+
+/*
+ * While an animation runs on one of the UI's frame clocks, the main loop
+ * holds back sources of G_PRIORITY_LOW and below (GJS's full garbage
+ * collection among them: 30-50 ms in one piece) until it ends, at most
+ * HOLD_LOW_MAX_US (clutter-main-loop-gate.h): they run on a still picture
+ * instead of costing the animation frames.
+ */
+static int64_t
+hold_low_until (gpointer data)
+{
+  Client *c = data;
+  MetaBackend *backend = meta_context_get_backend (c->context);
+  int64_t due = -1, now;
+  gboolean animating = FALSE;
+  GList *l;
+
+  if (!backend)
+    return -1;
+  for (l = meta_renderer_get_views (meta_backend_get_renderer (backend)); l; l = l->next)
+    {
+      ClutterFrameClock *frame_clock =
+        clutter_stage_view_get_frame_clock (CLUTTER_STAGE_VIEW (l->data));
+      int64_t t;
+
+      if (!frame_clock || !clutter_frame_clock_has_timelines (frame_clock))
+        continue;
+      animating = TRUE;
+      t = clutter_frame_clock_get_dispatch_time_us (frame_clock);
+      if (t >= 0 && (due < 0 || t < due))
+        due = t;
+    }
+  if (!animating)
+    {
+      c->held_since_us = 0;
+      return -1;
+    }
+  now = g_get_monotonic_time ();
+  if (!c->held_since_us)
+    c->held_since_us = now;
+  if (now - c->held_since_us > HOLD_LOW_MAX_US)
+    return -1;
+  return due >= 0 ? due : now + 16000;
+}
+
 gboolean
 meta_wayland_rt_ui_client_init (MetaWaylandCompositor *compositor)
 {
@@ -3022,6 +3072,7 @@ meta_wayland_rt_ui_client_init (MetaWaylandCompositor *compositor)
   c->subscribed = g_hash_table_new (NULL, NULL);
   c->scroll_source = CLUTTER_SCROLL_SOURCE_WHEEL;
   the_client = c;
+  meta_context_set_main_loop_hold (c->context, hold_low_until, c);
   meta_rt_ui_set_role ();
   g_signal_connect (c->context, "started", G_CALLBACK (context_started_cb), c);
   return TRUE;
