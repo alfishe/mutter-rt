@@ -11,8 +11,11 @@
  * holds the whole picture, so a compositor that keeps per-buffer or
  * per-texture copies has to carry the damage of the frames it did not see
  * into them. Then the last picture is written to OUT (raw, rows of
- * width * 4 bytes, B G R A), "done W H" is printed, and the window stays
- * until SIGTERM.
+ * width * 4 bytes, B G R A), "done W H" is printed, and the same picture is
+ * committed again on every frame callback (damaging one pixel) until
+ * SIGTERM: a recorder that joins later (a screen cast renegotiating its
+ * format drops the frames before) still gets frames, and the buffers keep
+ * getting small damage over what they hold.
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -293,7 +296,30 @@ main (int argc, char **argv)
   fclose (out);
   printf ("done %d %d\n", width, height);
   fflush (stdout);
-  while (!stop && wl_display_dispatch (display) >= 0)
-    ;
+  while (!stop)
+    {
+      Buffer *b = NULL;
+      int i;
+
+      for (i = 0; i < N_BUFFERS && !b; i++)
+        {
+          if (!buffers[i].busy)
+            b = &buffers[i];
+        }
+      if (frame_due && b)
+        {
+          memcpy (b->data, truth, (size_t) width * height * 4);
+          wl_surface_damage_buffer (surface, 0, 0, 1, 1);
+          wl_surface_attach (surface, b->buffer, 0, 0);
+          wl_callback_add_listener (wl_surface_frame (surface), &frame_listener, NULL);
+          wl_surface_commit (surface);
+          b->busy = 1;
+          frame_due = 0;
+          wl_display_flush (display);
+          continue;
+        }
+      if (wl_display_dispatch (display) < 0)
+        break;
+    }
   return 0;
 }

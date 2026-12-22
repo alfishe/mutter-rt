@@ -9,7 +9,9 @@ On the host (the GPU's Vulkan driver; not in the container), BUILD's
 mutter headless with one virtual monitor of SIZE (3840x2160):
 shm-pattern (BUILD/shm-pattern, build-cadence.sh) draws 30 full frames and
 300 partial ones fullscreen (each damaging one rectangle only, through
-three buffers), writes its last picture, and the monitor is recorded once
+three buffers), writes its last picture and keeps committing it (a pixel
+of damage a frame: the recorder renegotiates its format and drops the frames
+before, so a still screen would give it none), and the monitor is recorded
 through mutter's ScreenCast API and PipeWire (gst-launch-1.0 pipewiresrc).
 Checks: the recorded frame equals the picture byte for byte (RGB), no "shm
 copy failed"/CRITICAL in the core's log, the core says it copies. Prints

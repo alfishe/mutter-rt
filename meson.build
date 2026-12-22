@@ -294,6 +294,10 @@ have_drm_plane_size_hint = cc.has_type('struct drm_plane_size_hint',
 
 have_egl_device = get_option('egl_device')
 
+# mutter-rt: wl_shm copies to the GPU off the main thread
+vulkan_dep = dependency('vulkan', required: false)
+have_vulkan = have_native_backend and vulkan_dep.found()
+
 have_wayland_eglstream = get_option('wayland_eglstream')
 if have_wayland_eglstream
   wayland_eglstream_protocols_dep = dependency('wayland-eglstream-protocols')
@@ -575,6 +579,7 @@ cdata.set('HAVE_GNOME_DESKTOP', have_gnome_desktop)
 cdata.set('HAVE_SOUND_PLAYER', have_sound_player)
 cdata.set('HAVE_EGL_DEVICE', have_egl_device)
 cdata.set('HAVE_WAYLAND_EGLSTREAM', have_wayland_eglstream)
+cdata.set('HAVE_VULKAN', have_vulkan)
 cdata.set('HAVE_LIBGUDEV', have_libgudev)
 cdata.set('HAVE_LIBWACOM', have_libwacom)
 cdata.set('HAVE_LIBWACOM_GET_NUM_RINGS', have_libwacom_get_num_rings)

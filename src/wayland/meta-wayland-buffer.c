@@ -46,6 +46,7 @@
 
 #include "config.h"
 
+#include "wayland/meta-wayland-shm-copy.h"
 #include "wayland/meta-wayland-buffer.h"
 
 #include <drm_fourcc.h>
@@ -864,6 +865,11 @@ meta_wayland_buffer_process_damage (MetaWaylandBuffer *buffer,
 {
   gboolean res = FALSE;
   GError *error = NULL;
+
+  /* mutter-rt: filled by the copy to the GPU (the wl_buffer may be gone by
+   * now: the transaction waited for the copy) */
+  if (meta_wayland_shm_copy_owns_texture (texture))
+    return;
 
   switch (buffer->type)
     {

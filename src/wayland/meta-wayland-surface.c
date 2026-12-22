@@ -20,6 +20,7 @@
 
 #include "config.h"
 
+#include "wayland/meta-wayland-shm-copy.h"
 #include "wayland/meta-wayland-surface-private.h"
 
 #include <gobject/gvaluecollector.h>
@@ -462,6 +463,8 @@ meta_wayland_surface_state_set_default (MetaWaylandSurfaceState *state)
   state->drm_syncobj.acquire = NULL;
   state->drm_syncobj.release = NULL;
 
+  state->shm_copy_job = NULL;
+
   state->has_new_color_state = FALSE;
   state->color_state = NULL;
 
@@ -487,6 +490,7 @@ meta_wayland_surface_state_clear (MetaWaylandSurfaceState *state)
   MetaWaylandFrameCallback *cb, *next;
 
   g_clear_object (&state->texture);
+  g_clear_pointer (&state->shm_copy_job, meta_wayland_shm_copy_job_unref);
   g_clear_object (&state->drm_syncobj.acquire);
   g_clear_object (&state->drm_syncobj.release);
   g_clear_object (&state->color_state);
@@ -542,6 +546,8 @@ meta_wayland_surface_state_merge_into (MetaWaylandSurfaceState *from,
 
       g_clear_object (&to->texture);
       to->texture = g_steal_pointer (&from->texture);
+      g_clear_pointer (&to->shm_copy_job, meta_wayland_shm_copy_job_unref);
+      to->shm_copy_job = g_steal_pointer (&from->shm_copy_job);
     }
 
   to->dx += from->dx;
@@ -916,6 +922,17 @@ meta_wayland_surface_apply_state (MetaWaylandSurface      *surface,
       if (surface->buffer_held)
         meta_wayland_buffer_dec_use_count (surface->buffer);
 
+      /* the copy to the GPU failed: the stock upload */
+      if (state->shm_copy_job && state->buffer &&
+          meta_wayland_shm_copy_job_failed (state->shm_copy_job))
+        {
+          g_autoptr (GError) error = NULL;
+
+          g_clear_object (&state->texture);
+          if (!meta_wayland_buffer_attach (state->buffer, &state->texture, &error))
+            g_warning ("Could not import buffer: %s", error->message);
+        }
+
       g_set_object (&surface->buffer, state->buffer);
       g_clear_object (&surface->applied_state.texture);
       surface->applied_state.texture = g_steal_pointer (&state->texture);
@@ -1147,7 +1164,14 @@ meta_wayland_surface_commit (MetaWaylandSurface *surface)
       if (!meta_wayland_buffer_is_realized (buffer))
         meta_wayland_buffer_realize (buffer);
 
-      if (!meta_wayland_buffer_attach (buffer,
+      /* mutter-rt: shm off the main thread, else the stock upload (into a
+       * texture of its own, not a copier image) */
+      if (!meta_wayland_shm_copy_commit (surface, buffer, pending) &&
+          meta_wayland_shm_copy_owns_texture (surface->committed_state.texture))
+        g_clear_object (&surface->committed_state.texture);
+
+      if (!pending->shm_copy_job &&
+          !meta_wayland_buffer_attach (buffer,
                                        &surface->committed_state.texture,
                                        &error))
         {

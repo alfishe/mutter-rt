@@ -132,6 +132,12 @@ if have_native_backend
 endif
 
 
+if have_vulkan
+  mutter_lib_deps += [
+    vulkan_dep,
+  ]
+endif
+
 if have_wayland_eglstream
   mutter_lib_deps += [
     dl_dep,
@@ -578,6 +584,8 @@ mutter_sources += [
   'wayland/meta-wayland-rt-ui-client.c',
   'wayland/meta-wayland-rt-ui-client.h',
   'wayland/meta-wayland-rt-ui.h',
+  'wayland/meta-wayland-shm-copy.c',
+  'wayland/meta-wayland-shm-copy.h',
   'wayland/meta-wayland.h',
   'wayland/meta-wayland-idle-inhibit.c',
   'wayland/meta-wayland-idle-inhibit.h',

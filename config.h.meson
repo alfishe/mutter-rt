@@ -26,6 +26,9 @@
 #mesondefine HAVE_EGL
 
 /* Defined if EGLDevice support is enabled */
+/* mutter-rt: Vulkan for wl_shm copies */
+#mesondefine HAVE_VULKAN
+
 #mesondefine HAVE_EGL_DEVICE
 
 /* Have GL for rendering */

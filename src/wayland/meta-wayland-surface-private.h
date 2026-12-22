@@ -138,6 +138,10 @@ struct _MetaWaylandSurfaceState
     MetaWaylandSyncPoint *release;
   } drm_syncobj;
 
+  /* mutter-rt: the copy of an shm buffer to the texture
+   * (meta-wayland-shm-copy.h) */
+  struct _MetaWaylandShmCopyJob *shm_copy_job;
+
   gboolean has_new_color_state;
   ClutterColorState *color_state;
 

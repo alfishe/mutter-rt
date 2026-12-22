@@ -19,6 +19,7 @@
 
 #include "config.h"
 
+#include "wayland/meta-wayland-shm-copy.h"
 #include "wayland/meta-wayland-transaction.h"
 
 #include <glib-unix.h>
@@ -424,6 +425,33 @@ meta_wayland_transaction_add_drm_syncobj_source (MetaWaylandTransaction *transac
   return TRUE;
 }
 
+/* mutter-rt: the shm buffer is being copied to the GPU */
+static gboolean
+meta_wayland_transaction_add_shm_copy_source (MetaWaylandTransaction *transaction,
+                                              MetaWaylandBuffer      *buffer,
+                                              MetaWaylandShmCopyJob  *job)
+{
+  GSource *source;
+
+  if (transaction->buf_sources &&
+      g_hash_table_contains (transaction->buf_sources, buffer))
+    return FALSE;
+
+  source = meta_wayland_shm_copy_create_source (job, buffer,
+                                                meta_wayland_transaction_dma_buf_dispatch,
+                                                transaction);
+  if (!source)
+    return FALSE;
+
+  ensure_buf_sources (transaction);
+
+  g_hash_table_insert (transaction->buf_sources, buffer, source);
+  g_source_attach (source, NULL);
+  g_source_unref (source);
+
+  return TRUE;
+}
+
 static void
 meta_wayland_transaction_add_placement_surfaces (MetaWaylandTransaction  *transaction,
                                                  MetaWaylandSurfaceState *state)
@@ -468,7 +496,10 @@ meta_wayland_transaction_commit (MetaWaylandTransaction *transaction)
                meta_wayland_transaction_add_drm_syncobj_source (transaction, buffer,
                                                                 entry->state->drm_syncobj.acquire))
               || (buffer &&
-                  meta_wayland_transaction_add_dma_buf_source (transaction, buffer)))
+                  meta_wayland_transaction_add_dma_buf_source (transaction, buffer))
+              || (buffer && entry->state->shm_copy_job &&
+                  meta_wayland_transaction_add_shm_copy_source (transaction, buffer,
+                                                                entry->state->shm_copy_job)))
             maybe_apply = FALSE;
 
           if (entry->state->subsurface_placement_ops)

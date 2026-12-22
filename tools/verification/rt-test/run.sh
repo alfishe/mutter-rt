@@ -14,8 +14,9 @@
 # UI_WRAP, UI_SHELL_BUILD, CORE_WRAP, UI_OWN_MONITORS, MONITOR_SIZE, CLUTTER_DEBUG, PHASE, PLUGIN, RATE, SEED, TIMING) and
 # MUTTER_*: `CADENCE_DUMP=1 run.sh ... python3 shell_ui_test.py ...` works.
 # RT_TEST_RTPRIO=1: the container may use real-time scheduling
-# (CAP_SYS_NICE, RLIMIT_RTPRIO 99), e.g. CORE_WRAP="chrt -r 10" for a core
-# at the priority rtkit gives a session's compositor (no rtkit in here).
+# (CAP_SYS_NICE, RLIMIT_RTPRIO 99, RLIMIT_NICE 40: nice down to -20),
+# e.g. CORE_WRAP="chrt -r 10" for a core at the priority rtkit gives a
+# session's compositor (no rtkit in here).
 set -eu
 cd "$(dirname "$0")/../../.."
 IMG=mutter-rt-test:26.04
@@ -92,7 +93,7 @@ for v in $(env | grep -oE '^(CADENCE_[A-Z_]*|UI_WRAP|UI_SHELL_BUILD|CORE_WRAP|UI
   ENVS="$ENVS -e $v"
 done
 RT=""
-[ "${RT_TEST_RTPRIO:-}" = 1 ] && RT="--cap-add SYS_NICE --ulimit rtprio=99"
+[ "${RT_TEST_RTPRIO:-}" = 1 ] && RT="--cap-add SYS_NICE --ulimit rtprio=99 --ulimit nice=40"
 exec docker run --rm --init $RT $DEV $LIBS $ENVS --tmpfs /tmp:mode=1777 --tmpfs /run/user/1000:uid=1000,mode=700 \
   -e XDG_RUNTIME_DIR=/run/user/1000 -v "$PWD:/src" "$IMG" \
   sh -c 'mkdir -p /tmp/.X11-unix && chmod 1777 /tmp/.X11-unix && exec "$@"' sh "$@"
