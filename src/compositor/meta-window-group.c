@@ -11,6 +11,7 @@
 #include "compositor/meta-window-group-private.h"
 #include "core/display-private.h"
 #include "core/window-private.h"
+#include "core/window-mirror.h"
 
 struct _MetaWindowGroupClass
 {
@@ -61,6 +62,13 @@ meta_window_group_paint (ClutterActor        *actor,
   const MtkRegion *redraw_clip;
   g_autoptr (MtkRegion) clip_region = NULL;
   graphene_matrix_t stage_to_actor;
+
+  /* mutter-rt UI: the window group is the below layer, painted on its own
+   * (the stage's frame is the above layer) */
+  if (meta_rt_ui_role () && !meta_rt_ui_below_pass () &&
+      actor == meta_compositor_get_window_group (window_group->display->compositor) &&
+      !clutter_actor_is_in_clone_paint (actor))
+    return;
 
   redraw_clip = clutter_paint_context_get_redraw_clip (paint_context);
   if (!redraw_clip)

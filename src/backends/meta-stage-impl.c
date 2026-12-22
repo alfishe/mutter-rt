@@ -40,6 +40,7 @@
 #include "cogl/cogl.h"
 #include "cogl/cogl-frame-info-private.h"
 #include "core/util-private.h"
+#include "core/window-mirror.h"
 #include "meta/meta-backend.h"
 
 #define MAX_STACK_RECTS 256
@@ -313,8 +314,15 @@ swap_framebuffer (ClutterStageWindow *stage_window,
                   framebuffer);
 
       cogl_framebuffer_flush (framebuffer);
-      meta_stage_view_perform_fake_swap (view, priv->global_frame_counter,
+      /* mutter-rt UI: the frame goes to the core's layers, presented when
+       * the core shows it */
+      if (meta_rt_ui_call_swap_hook (stage_view, framebuffer, swap_region,
+                                     priv->global_frame_counter))
+        meta_stage_view_defer_fake_swap (view, priv->global_frame_counter,
                                          frame->frame_count);
+      else
+        meta_stage_view_perform_fake_swap (view, priv->global_frame_counter,
+                                           frame->frame_count);
       priv->global_frame_counter++;
     }
 }

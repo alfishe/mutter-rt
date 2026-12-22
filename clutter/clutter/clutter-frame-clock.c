@@ -27,6 +27,7 @@
 #endif
 
 #include "clutter/clutter-debug.h"
+#include "clutter/clutter-frame-clock-estimate.h"
 #include "clutter/clutter-frame-private.h"
 #include "clutter/clutter-main.h"
 #include "clutter/clutter-private.h"
@@ -97,13 +98,31 @@ typedef struct _Frame
   int64_t dispatch_interval_us;
   ClutterFrameInfoFlag presentation_flags;
   gboolean got_measurements;
+  /* mutter-rt: one of a transition's first frames */
+  gboolean transition;
 } Frame;
+
+/* mutter-rt: the frames after a timeline is added that count as its first */
+#define CLUTTER_FRAME_CLOCK_TRANSITION_FRAMES 2
+#define CLUTTER_FRAME_CLOCK_TRANSITION_WINDOW_US (30 * G_USEC_PER_SEC)
 
 struct _ClutterFrameClock
 {
   GObject parent;
 
   gboolean destroy_emitted;
+
+  /* mutter-rt: FALSE: double buffering only
+   * (clutter_frame_clock_set_triple_buffering_allowed) */
+  gboolean triple_buffering_allowed;
+  /* mutter-rt: a transition's first frames start by the longest of the
+   * recent ones (clutter_frame_clock_set_transition_estimate) */
+  gboolean transition_estimate;
+  int transition_frames_left;
+  ClutterTransitionUpdates transition_updates;
+  /* mutter-rt: the first step of its timelines is at most a refresh
+   * (clutter_frame_clock_set_cap_timeline_first_step) */
+  gboolean cap_timeline_first_step;
 
   float refresh_rate;
   int64_t refresh_interval_us;
@@ -300,6 +319,23 @@ clutter_frame_clock_add_timeline (ClutterFrameClock *frame_clock,
   is_first = !frame_clock->timelines;
 
   frame_clock->timelines = g_list_prepend (frame_clock->timelines, timeline);
+
+  if (frame_clock->transition_estimate)
+    {
+      /* mutter-rt: the next frames start a transition: scheduled already by
+       * the ordinary estimate (a redraw asked for before the timeline), they
+       * are scheduled again by the transitions' one */
+      frame_clock->transition_frames_left = CLUTTER_FRAME_CLOCK_TRANSITION_FRAMES;
+      if (frame_clock->state == CLUTTER_FRAME_CLOCK_STATE_SCHEDULED &&
+          frame_clock->mode == CLUTTER_FRAME_CLOCK_MODE_FIXED &&
+          frame_clock->inhibit_count == 0)
+        {
+          clutter_frame_clock_set_state (frame_clock,
+                                         CLUTTER_FRAME_CLOCK_STATE_IDLE);
+          clutter_frame_clock_schedule_update (frame_clock);
+          return;
+        }
+    }
 
   if (is_first)
     clutter_frame_clock_schedule_update (frame_clock);
@@ -567,6 +603,7 @@ clutter_frame_clock_notify_presented (ClutterFrameClock *frame_clock,
       frame_clock->ever_got_measurements)
     {
       int64_t to_flip_us, to_kms_ready_us = 0;
+      int64_t update_us;
       int64_t kms_ready_time_us = frame_info->kms_ready_time_us;
       int64_t max_duration_us;
       const char *ready_name = "(no ready time)";
@@ -591,12 +628,23 @@ clutter_frame_clock_notify_presented (ClutterFrameClock *frame_clock,
 
       max_duration_us = get_max_update_duration_us (frame_clock);
 
+      update_us = presented_frame->dispatch_lateness_us +
+                  MAX (to_kms_ready_us, to_flip_us) +
+                  frame_clock->deadline_evasion_us;
       frame_clock->shortterm_max_update_duration_us =
-        CLAMP (presented_frame->dispatch_lateness_us +
-               MAX (to_kms_ready_us, to_flip_us) +
-               frame_clock->deadline_evasion_us,
+        CLAMP (update_us,
                frame_clock->shortterm_max_update_duration_us,
                3 * frame_clock->refresh_interval_us);
+
+      if (presented_frame->transition && frame_clock->transition_estimate)
+        {
+          clutter_transition_updates_add (&frame_clock->transition_updates,
+                                          g_get_monotonic_time (),
+                                          MIN (update_us,
+                                               2 * frame_clock->refresh_interval_us));
+          CLUTTER_NOTE (FRAME_TIMINGS, "transition frame: update %ld µs",
+                        update_us);
+        }
 
       if (frame_clock->shortterm_max_update_duration_us > max_duration_us)
         {
@@ -775,6 +823,9 @@ maybe_want_triple_buffering (ClutterFrameClock *frame_clock)
                   CLUTTER_DEBUG_DISABLE_TRIPLE_BUFFERING))
     return FALSE;
 
+  if (!frame_clock->triple_buffering_allowed)
+    return FALSE;
+
   switch (frame_clock->mode)
     {
     case CLUTTER_FRAME_CLOCK_MODE_FIXED:
@@ -820,8 +871,14 @@ clutter_frame_clock_estimate_max_update_time_us (ClutterFrameClock *frame_clock,
    * - The duration of vertical blank.
    * - A constant to account for variations in the above estimates.
    */
-  *max_update_time_estimate_us =
-    get_max_update_duration_us (frame_clock) +
+  *max_update_time_estimate_us = get_max_update_duration_us (frame_clock);
+  if (frame_clock->transition_estimate && frame_clock->transition_frames_left > 0)
+    *max_update_time_estimate_us =
+      MAX (*max_update_time_estimate_us,
+           clutter_transition_updates_max (&frame_clock->transition_updates,
+                                           g_get_monotonic_time (),
+                                           CLUTTER_FRAME_CLOCK_TRANSITION_WINDOW_US));
+  *max_update_time_estimate_us +=
     frame_clock->vblank_duration_us +
     clutter_max_render_time_constant_us;
 
@@ -1607,6 +1664,9 @@ clutter_frame_clock_dispatch (ClutterFrameClock *frame_clock,
   clear_frame (&frame_clock->prev_dispatch);
   this_dispatch = frame_clock->prev_dispatch =
     clutter_frame_clock_new_frame (frame_clock);
+  this_dispatch->transition = frame_clock->transition_frames_left > 0;
+  if (frame_clock->transition_frames_left > 0)
+    frame_clock->transition_frames_left--;
 
   if (frame_clock->next_presentation == NULL)
     {
@@ -1971,6 +2031,74 @@ clutter_frame_clock_init (ClutterFrameClock *frame_clock)
 {
   frame_clock->state = CLUTTER_FRAME_CLOCK_STATE_INIT;
   frame_clock->mode = CLUTTER_FRAME_CLOCK_MODE_FIXED;
+  frame_clock->triple_buffering_allowed = TRUE;
+}
+
+/*
+ * mutter-rt: FALSE makes the clock double buffered (the UI's views
+ * pipeline their frames only above a refresh rate,
+ * src/backends/meta-stage-view.c).
+ */
+void
+clutter_frame_clock_set_triple_buffering_allowed (ClutterFrameClock *frame_clock,
+                                                  gboolean           allowed)
+{
+  frame_clock->triple_buffering_allowed = allowed;
+}
+
+/*
+ * mutter-rt: the first CLUTTER_FRAME_CLOCK_TRANSITION_FRAMES frames after a
+ * timeline is added start by the longest such frame of the last
+ * CLUTTER_FRAME_CLOCK_TRANSITION_WINDOW_US, when that is longer than the
+ * ordinary estimate (clutter-frame-clock-estimate.h). For the UI's views:
+ * the overview left open draws only cheap frames, its closing's first
+ * frames were shown a frame late.
+ */
+void
+clutter_frame_clock_set_transition_estimate (ClutterFrameClock *frame_clock,
+                                             gboolean           on)
+{
+  frame_clock->transition_estimate = on;
+  if (!on)
+    frame_clock->transition_frames_left = 0;
+}
+
+/*
+ * mutter-rt: the step from a timeline's first frame to its second is at most
+ * one refresh (clutter-timeline-step.h): an animation whose first frame
+ * builds what it animates starts with even steps instead of a jump. Off by
+ * default: a timeline otherwise follows the clock, whatever its frames took.
+ */
+void
+clutter_frame_clock_set_cap_timeline_first_step (ClutterFrameClock *frame_clock,
+                                                 gboolean           cap)
+{
+  frame_clock->cap_timeline_first_step = cap;
+}
+
+gboolean
+clutter_frame_clock_get_cap_timeline_first_step (ClutterFrameClock *frame_clock)
+{
+  return frame_clock->cap_timeline_first_step;
+}
+
+/*
+ * mutter-rt: when the next frame is dispatched (CLOCK_MONOTONIC, µs), -1
+ * when none is scheduled (clutter-main-loop-gate.h).
+ */
+int64_t
+clutter_frame_clock_get_dispatch_time_us (ClutterFrameClock *frame_clock)
+{
+  return g_source_get_ready_time (frame_clock->source);
+}
+
+/*
+ * mutter-rt: whether timelines run on the frame clock (an animation).
+ */
+gboolean
+clutter_frame_clock_has_timelines (ClutterFrameClock *frame_clock)
+{
+  return frame_clock->timelines != NULL;
 }
 
 static void

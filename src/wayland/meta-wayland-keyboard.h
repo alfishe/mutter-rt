@@ -57,6 +57,9 @@ G_DECLARE_FINAL_TYPE (MetaWaylandKeyboard, meta_wayland_keyboard,
 
 void meta_wayland_keyboard_enable (MetaWaylandKeyboard *keyboard);
 
+/* mutter-rt: the evdev codes pressed now (uint32_t) */
+const struct wl_array * meta_wayland_keyboard_get_pressed_keys (MetaWaylandKeyboard *keyboard);
+
 void meta_wayland_keyboard_disable (MetaWaylandKeyboard *keyboard);
 
 void meta_wayland_keyboard_update (MetaWaylandKeyboard *keyboard,

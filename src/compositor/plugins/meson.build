@@ -17,3 +17,16 @@ default_plugin = shared_module('default',
   install_rpath: pkglibdir,
   install: true,
 )
+
+# mutter-rt's core: no effects (rt.c)
+rt_plugin = shared_module('rt',
+  sources: ['rt.c'],
+  include_directories: mutter_includes,
+  c_args: default_plugin_c_args,
+  dependencies: [
+    glib_dep,
+    libmutter_clutter_dep,
+  ],
+  install_dir: pkglibdir / 'plugins',
+  install: true,
+)

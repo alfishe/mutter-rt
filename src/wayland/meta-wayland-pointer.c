@@ -61,6 +61,7 @@
 #include "wayland/meta-wayland-pointer.h"
 #include "wayland/meta-wayland-popup.h"
 #include "wayland/meta-wayland-private.h"
+#include "wayland/meta-wayland-rt-layer.h"
 #include "wayland/meta-wayland-seat.h"
 #include "wayland/meta-wayland-surface-private.h"
 
@@ -1193,8 +1194,10 @@ meta_wayland_pointer_focus_surface (MetaWaylandPointer *pointer,
 
       window = surface_get_effective_window (surface);
 
-      /* Avoid focusing a non-alive surface */
-      if (!window || !meta_window_get_alive (window))
+      /* Avoid focusing a non-alive surface; mutter-rt: the UI's layers
+       * have no window and take the pointer where their input region is */
+      if ((!window || !meta_window_get_alive (window)) &&
+          !META_IS_WAYLAND_RT_LAYER (surface->role))
         surface = NULL;
     }
 

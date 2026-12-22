@@ -148,6 +148,31 @@ G_DEFINE_TYPE (MetaWaylandDmaBufBuffer, meta_wayland_dma_buf_buffer, G_TYPE_OBJE
 G_DEFINE_TYPE (MetaWaylandDmaBufManager, meta_wayland_dma_buf_manager,
                G_TYPE_OBJECT)
 
+int
+meta_wayland_dma_buf_get_planes (MetaWaylandDmaBufBuffer *dma_buf,
+                                 int                     *width,
+                                 int                     *height,
+                                 uint32_t                *drm_format,
+                                 uint64_t                *drm_modifier,
+                                 int                     *fds,
+                                 uint32_t                *offsets,
+                                 uint32_t                *strides)
+{
+  int i;
+
+  *width = dma_buf->width;
+  *height = dma_buf->height;
+  *drm_format = dma_buf->drm_format;
+  *drm_modifier = dma_buf->drm_modifier;
+  for (i = 0; i < META_WAYLAND_DMA_BUF_MAX_FDS && dma_buf->fds[i] >= 0; i++)
+    {
+      fds[i] = dma_buf->fds[i];
+      offsets[i] = dma_buf->offsets[i];
+      strides[i] = dma_buf->strides[i];
+    }
+  return i;
+}
+
 static GQuark quark_dma_buf_surface_feedback;
 
 #ifdef HAVE_NATIVE_BACKEND

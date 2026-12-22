@@ -269,6 +269,7 @@ xdg_toplevel_set_title (struct wl_client   *client,
     title = "";
 
   meta_window_set_title (window, title);
+  meta_window_wayland_ui_layer_title_changed (window);
 }
 
 static void
@@ -287,6 +288,7 @@ xdg_toplevel_set_app_id (struct wl_client   *client,
     app_id = "";
 
   meta_window_set_wm_class (window, app_id, app_id);
+  meta_window_wayland_ui_layer_app_id_changed (window, app_id);
 }
 
 static void

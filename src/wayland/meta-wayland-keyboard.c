@@ -588,6 +588,12 @@ maybe_update_modifiers_from_event (MetaWaylandKeyboard *keyboard,
   return maybe_update_modifiers (keyboard, pressed, latched, locked);
 }
 
+const struct wl_array *
+meta_wayland_keyboard_get_pressed_keys (MetaWaylandKeyboard *keyboard)
+{
+  return &keyboard->pressed_keys;
+}
+
 void
 meta_wayland_keyboard_update (MetaWaylandKeyboard   *keyboard,
                               const ClutterKeyEvent *event)

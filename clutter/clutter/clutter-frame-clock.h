@@ -131,7 +131,30 @@ float clutter_frame_clock_get_refresh_rate (ClutterFrameClock *frame_clock);
 void clutter_frame_clock_record_flip_time (ClutterFrameClock *frame_clock,
                                            int64_t            flip_time_us);
 
+/* mutter-rt: exported for the conform tests */
+CLUTTER_EXPORT
 GString * clutter_frame_clock_get_max_render_time_debug_info (ClutterFrameClock *frame_clock);
+
+CLUTTER_EXPORT
+void clutter_frame_clock_set_triple_buffering_allowed (ClutterFrameClock *frame_clock,
+                                                       gboolean           allowed);
+
+CLUTTER_EXPORT
+void clutter_frame_clock_set_transition_estimate (ClutterFrameClock *frame_clock,
+                                                  gboolean           on);
+
+CLUTTER_EXPORT
+void clutter_frame_clock_set_cap_timeline_first_step (ClutterFrameClock *frame_clock,
+                                                      gboolean           cap);
+
+CLUTTER_EXPORT
+gboolean clutter_frame_clock_get_cap_timeline_first_step (ClutterFrameClock *frame_clock);
+
+CLUTTER_EXPORT
+int64_t clutter_frame_clock_get_dispatch_time_us (ClutterFrameClock *frame_clock);
+
+CLUTTER_EXPORT
+gboolean clutter_frame_clock_has_timelines (ClutterFrameClock *frame_clock);
 
 CLUTTER_EXPORT
 void clutter_frame_clock_set_deadline_evasion (ClutterFrameClock *frame_clock,

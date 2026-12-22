@@ -60,6 +60,7 @@
 #include "config.h"
 
 #include "core/window-private.h"
+#include "core/window-mirror.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -941,6 +942,9 @@ meta_window_should_attach_to_parent (MetaWindow *window)
 static gboolean
 client_window_should_be_mapped (MetaWindow *window)
 {
+  if (META_IS_WINDOW_MIRROR (window))
+    return meta_window_mirror_is_mapped (window);
+
   if (window->client_type == META_WINDOW_CLIENT_TYPE_WAYLAND)
     {
       MetaWaylandSurface *surface = meta_window_get_wayland_surface (window);
@@ -1542,7 +1546,10 @@ meta_window_constructed (GObject *object)
       window->has_resize_func = FALSE;
     }
 
-  window->id = meta_display_generate_window_id (display);
+  if (META_IS_WINDOW_MIRROR (window))
+    window->id = meta_window_mirror_get_core_id (window);
+  else
+    window->id = meta_display_generate_window_id (display);
 
   meta_window_manage (window);
 
@@ -2117,6 +2124,9 @@ should_show_be_postponed (MetaWindow *window)
 static gboolean
 meta_window_is_showable (MetaWindow *window)
 {
+  if (META_IS_WINDOW_MIRROR (window))
+    return meta_window_mirror_is_mapped (window);
+
   if (should_show_be_postponed (window))
     return FALSE;
 
@@ -2994,6 +3004,9 @@ queue_calc_showing_func (MetaWindow *window,
 void
 meta_window_minimize (MetaWindow  *window)
 {
+  if (meta_window_mirror_intercept (window, META_MIRROR_REQUEST_MINIMIZE, 1, 0, 0, 0))
+    return;
+
   g_return_if_fail (META_IS_WINDOW (window));
   g_return_if_fail (!window->override_redirect);
 
@@ -3034,6 +3047,9 @@ meta_window_minimize (MetaWindow  *window)
 void
 meta_window_unminimize (MetaWindow  *window)
 {
+  if (meta_window_mirror_intercept (window, META_MIRROR_REQUEST_MINIMIZE, 0, 0, 0, 0))
+    return;
+
   g_return_if_fail (!window->override_redirect);
 
   if (window->minimized)
@@ -3149,6 +3165,9 @@ void
 meta_window_set_maximize_flags (MetaWindow        *window,
                                 MetaMaximizeFlags  directions)
 {
+  if (meta_window_mirror_intercept (window, META_MIRROR_REQUEST_MAXIMIZE, directions, 0, 0, 0))
+    return;
+
   MtkRectangle *saved_rect = NULL;
   gboolean maximize_horizontally, maximize_vertically;
   gboolean was_maximized_horizontally, was_maximized_vertically;
@@ -3724,6 +3743,9 @@ void
 meta_window_set_unmaximize_flags (MetaWindow        *window,
                                   MetaMaximizeFlags  directions)
 {
+  if (meta_window_mirror_intercept (window, META_MIRROR_REQUEST_UNMAXIMIZE, directions, 0, 0, 0))
+    return;
+
   gboolean unmaximize_horizontally, unmaximize_vertically;
   gboolean was_maximized_horizontally, was_maximized_vertically;
 
@@ -3904,6 +3926,9 @@ meta_window_unmaximize (MetaWindow *window)
 void
 meta_window_make_above (MetaWindow  *window)
 {
+  if (meta_window_mirror_intercept (window, META_MIRROR_REQUEST_ABOVE, 1, 0, 0, 0))
+    return;
+
   g_return_if_fail (!window->override_redirect);
 
   meta_window_set_above (window, TRUE);
@@ -3913,6 +3938,9 @@ meta_window_make_above (MetaWindow  *window)
 void
 meta_window_unmake_above (MetaWindow  *window)
 {
+  if (meta_window_mirror_intercept (window, META_MIRROR_REQUEST_ABOVE, 0, 0, 0, 0))
+    return;
+
   g_return_if_fail (!window->override_redirect);
 
   meta_window_set_above (window, FALSE);
@@ -3964,6 +3992,9 @@ meta_window_make_fullscreen_internal (MetaWindow  *window)
 void
 meta_window_make_fullscreen (MetaWindow  *window)
 {
+  if (meta_window_mirror_intercept (window, META_MIRROR_REQUEST_FULLSCREEN, 1, 0, 0, 0))
+    return;
+
   g_return_if_fail (META_IS_WINDOW (window));
   g_return_if_fail (!window->override_redirect);
 
@@ -3994,6 +4025,9 @@ meta_window_make_fullscreen (MetaWindow  *window)
 void
 meta_window_unmake_fullscreen (MetaWindow  *window)
 {
+  if (meta_window_mirror_intercept (window, META_MIRROR_REQUEST_FULLSCREEN, 0, 0, 0, 0))
+    return;
+
   g_return_if_fail (META_IS_WINDOW (window));
   g_return_if_fail (!window->override_redirect);
 
@@ -4132,6 +4166,9 @@ meta_window_activate_full (MetaWindow     *window,
                            MetaClientType  source_indication,
                            MetaWorkspace  *workspace)
 {
+  if (meta_window_mirror_intercept (window, META_MIRROR_REQUEST_ACTIVATE, (int) timestamp, 0, 0, 0))
+    return;
+
   MetaWorkspaceManager *workspace_manager = window->display->workspace_manager;
   gboolean allow_workspace_switch;
 
@@ -4772,6 +4809,9 @@ meta_window_move_frame (MetaWindow *window,
                         int         root_x_nw,
                         int         root_y_nw)
 {
+  if (meta_window_mirror_intercept (window, META_MIRROR_REQUEST_MOVE, root_x_nw, root_y_nw, 0, 0))
+    return;
+
   MetaMoveResizeFlags flags;
   MtkRectangle rect = { root_x_nw, root_y_nw, 0, 0 };
 
@@ -4872,6 +4912,9 @@ meta_window_move_resize_frame (MetaWindow  *window,
                                int          w,
                                int          h)
 {
+  if (meta_window_mirror_intercept (window, META_MIRROR_REQUEST_MOVE_RESIZE, root_x_nw, root_y_nw, w, h))
+    return;
+
   MetaMoveResizeFlags flags;
   MtkRectangle rect = { root_x_nw, root_y_nw, w, h };
 
@@ -4944,6 +4987,9 @@ void
 meta_window_move_to_monitor (MetaWindow  *window,
                              int          monitor)
 {
+  if (meta_window_mirror_intercept (window, META_MIRROR_REQUEST_MONITOR, monitor, 0, 0, 0))
+    return;
+
   meta_window_move_to_monitor_internal (window, 0, monitor);
 }
 
@@ -5205,6 +5251,9 @@ get_modal_transient (MetaWindow *window)
 static gboolean
 meta_window_transient_can_focus (MetaWindow *window)
 {
+  if (META_IS_WINDOW_MIRROR (window))
+    return meta_window_mirror_is_mapped (window);
+
   if (window->client_type == META_WINDOW_CLIENT_TYPE_WAYLAND)
     {
       MetaWaylandSurface *surface = meta_window_get_wayland_surface (window);
@@ -5273,6 +5322,9 @@ void
 meta_window_focus (MetaWindow  *window,
                    guint32      timestamp)
 {
+  if (meta_window_mirror_intercept (window, META_MIRROR_REQUEST_FOCUS, (int) timestamp, 0, 0, 0))
+    return;
+
   MetaWorkspaceManager *workspace_manager = window->display->workspace_manager;
   MetaWindow *modal_transient;
   MetaBackend *backend;
@@ -5531,6 +5583,9 @@ void
 meta_window_change_workspace (MetaWindow    *window,
                               MetaWorkspace *workspace)
 {
+  if (meta_window_mirror_intercept (window, META_MIRROR_REQUEST_WORKSPACE, meta_workspace_index (workspace), 0, 0, 0))
+    return;
+
   g_return_if_fail (!window->override_redirect);
 
   meta_window_change_workspace_without_transients (window, workspace);
@@ -5609,6 +5664,9 @@ foreach_modal_ancestor (MetaWindow  *window,
 void
 meta_window_stick (MetaWindow  *window)
 {
+  if (meta_window_mirror_intercept (window, META_MIRROR_REQUEST_STICK, 1, 0, 0, 0))
+    return;
+
   gboolean stick = TRUE;
 
   g_return_if_fail (!window->override_redirect);
@@ -5623,6 +5681,9 @@ meta_window_stick (MetaWindow  *window)
 void
 meta_window_unstick (MetaWindow  *window)
 {
+  if (meta_window_mirror_intercept (window, META_MIRROR_REQUEST_STICK, 0, 0, 0, 0))
+    return;
+
   gboolean stick = FALSE;
 
   g_return_if_fail (!window->override_redirect);
@@ -5677,6 +5738,9 @@ meta_window_find_root_ancestor (MetaWindow *window)
 void
 meta_window_raise (MetaWindow  *window)
 {
+  if (meta_window_mirror_intercept (window, META_MIRROR_REQUEST_RAISE, 0, 0, 0, 0))
+    return;
+
   MetaWindow *ancestor;
 
   g_return_if_fail (!window->override_redirect);
@@ -5739,6 +5803,9 @@ meta_window_raise_and_make_recent_on_workspace (MetaWindow    *window,
 void
 meta_window_lower (MetaWindow  *window)
 {
+  if (meta_window_mirror_intercept (window, META_MIRROR_REQUEST_LOWER, 0, 0, 0, 0))
+    return;
+
   g_return_if_fail (!window->override_redirect);
 
   meta_topic (META_DEBUG_WINDOW_OPS,
@@ -5790,6 +5857,9 @@ void
 meta_window_lower_with_transients (MetaWindow *window,
                                    uint32_t    timestamp)
 {
+  if (meta_window_mirror_intercept (window, META_MIRROR_REQUEST_LOWER, 0, 0, 0, 0))
+    return;
+
   MetaWorkspaceManager *workspace_manager = window->display->workspace_manager;
 
   lower_window_and_transients (window, NULL);
@@ -5812,6 +5882,9 @@ meta_window_change_workspace_by_index (MetaWindow *window,
                                        gint        space_index,
                                        gboolean    append)
 {
+  if (meta_window_mirror_intercept (window, META_MIRROR_REQUEST_WORKSPACE, space_index, 0, 0, 0))
+    return;
+
   MetaWorkspaceManager *workspace_manager;
   MetaWorkspace *workspace;
   MetaDisplay   *display;
@@ -6343,6 +6416,9 @@ meta_window_recalc_features (MetaWindow *window)
    * minimizing skip-taskbar windows through the window decorations. */
   if (window->skip_taskbar)
     window->has_minimize_func = FALSE;
+
+  if (META_IS_WINDOW_MIRROR (window))
+    meta_window_mirror_override_features (window);
 
   meta_topic (META_DEBUG_WINDOW_OPS,
               "Window %s decorated = %d border_only = %d has_close = %d has_minimize = %d has_maximize = %d has_move = %d skip_taskbar = %d skip_pager = %d",
@@ -6897,6 +6973,9 @@ meta_window_get_stable_sequence (MetaWindow *window)
 void
 meta_window_set_demands_attention (MetaWindow *window)
 {
+  if (META_IS_WINDOW_MIRROR (window) && !meta_window_mirror_applying ())
+    return;  /* mutter-rt: the core decides */
+
   MetaWorkspaceManager *workspace_manager = window->display->workspace_manager;
   MtkRectangle candidate_rect, other_rect;
   GList *stack = window->display->stack->sorted;
@@ -6967,6 +7046,9 @@ meta_window_set_demands_attention (MetaWindow *window)
 void
 meta_window_unset_demands_attention (MetaWindow *window)
 {
+  if (META_IS_WINDOW_MIRROR (window) && !meta_window_mirror_applying ())
+    return;  /* mutter-rt: the core decides */
+
   meta_topic (META_DEBUG_WINDOW_OPS,
               "Marking %s as not needing attention", window->desc);
 
@@ -8289,6 +8371,9 @@ meta_window_get_id (MetaWindow *window)
 MetaWindowClientType
 meta_window_get_client_type (MetaWindow *window)
 {
+  if (META_IS_WINDOW_MIRROR (window))
+    return (MetaWindowClientType)
+      meta_window_mirror_get_state (window)->client_type;
   return window->client_type;
 }
 

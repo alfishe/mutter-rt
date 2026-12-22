@@ -55,6 +55,17 @@ meta_wayland_dma_buf_fds_for_wayland_buffer (MetaWaylandBuffer *buffer);
 MetaWaylandDmaBufBuffer *
 meta_wayland_dma_buf_from_buffer (MetaWaylandBuffer *buffer);
 
+/* mutter-rt: the buffer's planes (the fds stay the buffer's); returns the
+ * number of planes */
+int meta_wayland_dma_buf_get_planes (MetaWaylandDmaBufBuffer *dma_buf,
+                                     int                     *width,
+                                     int                     *height,
+                                     uint32_t                *drm_format,
+                                     uint64_t                *drm_modifier,
+                                     int                     *fds,
+                                     uint32_t                *offsets,
+                                     uint32_t                *strides);
+
 typedef void (*MetaWaylandDmaBufSourceDispatch) (MetaWaylandBuffer *buffer,
                                                  gpointer           user_data);
 

@@ -84,3 +84,9 @@ MetaSessionManager * meta_context_get_session_manager (MetaContext *context);
 META_EXPORT_TEST
 void meta_context_set_plugin_options (MetaContext *context,
                                       GVariant    *plugin_options);
+
+typedef int64_t (* MetaMainLoopHoldFunc) (gpointer data);
+
+void meta_context_set_main_loop_hold (MetaContext          *context,
+                                      MetaMainLoopHoldFunc  func,
+                                      gpointer              data);

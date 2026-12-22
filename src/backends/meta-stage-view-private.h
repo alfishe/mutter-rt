@@ -39,3 +39,17 @@ ClutterDamageHistory * meta_stage_view_get_damage_history (MetaStageView *view);
 void meta_stage_view_perform_fake_swap (MetaStageView *view,
                                         int64_t        global_frame_counter,
                                         int64_t        view_frame_counter);
+
+void meta_stage_view_defer_fake_swap (MetaStageView *view,
+                                      int64_t        global_frame_counter,
+                                      int64_t        view_frame_counter);
+
+gboolean meta_stage_view_present_deferred (MetaStageView *view,
+                                           int64_t        counter,
+                                           int64_t        presentation_us);
+
+void meta_stage_view_set_next_frame_fenced (MetaStageView *view);
+
+void meta_stage_view_set_frame_ready (MetaStageView *view,
+                                      int64_t        global_frame_counter,
+                                      int64_t        ready_us);

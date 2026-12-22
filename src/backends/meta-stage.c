@@ -25,6 +25,7 @@
 #include "backends/meta-backend-private.h"
 #include "backends/meta-cursor-tracker-private.h"
 #include "clutter/clutter-mutter.h"
+#include "core/window-mirror.h"
 #include "meta/meta-backend.h"
 #include "meta/meta-monitor-manager.h"
 #include "meta/util.h"
@@ -288,7 +289,9 @@ meta_stage_paint (ClutterActor        *actor,
                                 META_STAGE_WATCH_AFTER_ACTOR_PAINT);
     }
 
-  g_list_foreach (stage->overlays, (GFunc) meta_overlay_paint, paint_context);
+  /* mutter-rt UI: the core draws the pointer */
+  if (!meta_rt_ui_role ())
+    g_list_foreach (stage->overlays, (GFunc) meta_overlay_paint, paint_context);
 
   if (view)
     {

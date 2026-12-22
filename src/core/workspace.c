@@ -45,6 +45,7 @@
 #include "core/boxes-private.h"
 #include "core/meta-workspace-manager-private.h"
 #include "core/workspace-private.h"
+#include "core/window-mirror.h"
 #include "meta/prefs.h"
 
 void meta_workspace_queue_calc_showing   (MetaWorkspace *workspace);
@@ -558,6 +559,14 @@ meta_workspace_activate_with_focus (MetaWorkspace *workspace,
                                     MetaWindow    *focus_this,
                                     guint32        timestamp)
 {
+  if (meta_window_mirror_ui_requests ())
+    {
+      /* mutter-rt UI: the core switches (focus_this is the core's choice) */
+      meta_window_mirror_get_backend ()->workspace_activate (meta_workspace_index (workspace),
+                                                             timestamp);
+      return;
+    }
+
   MetaWorkspace  *old;
   MetaWindow     *move_window;
   MetaCompositor *comp;
@@ -1076,6 +1085,11 @@ void
 meta_workspace_set_builtin_struts (MetaWorkspace *workspace,
                                    GSList        *struts)
 {
+  /* mutter-rt UI: the core needs them too (its work area); here they
+   * apply as stock */
+  if (meta_window_mirror_ui_requests ())
+    meta_window_mirror_get_backend ()->set_struts (struts);
+
   MetaContext *context = meta_display_get_context (workspace->display);
   MetaBackend *backend = meta_context_get_backend (context);
   MetaMonitorManager *monitor_manager =

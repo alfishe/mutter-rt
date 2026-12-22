@@ -35,6 +35,7 @@
 #include "backends/meta-monitor-manager-private.h"
 #include "compositor/compositor-private.h"
 #include "core/keybindings-private.h"
+#include "core/window-mirror.h"
 #include "core/meta-accel-parse.h"
 #include "core/meta-window-config-private.h"
 #include "core/meta-workspace-manager-private.h"
@@ -1043,6 +1044,9 @@ meta_display_add_keybinding (MetaDisplay         *display,
                                 handler, 0, user_data, free_data))
     return META_KEYBINDING_ACTION_NONE;
 
+  /* mutter-rt UI: the core runs it, sending it here */
+  meta_window_mirror_keybinding_changed (name, settings, flags, 0);
+
   return new_action;
 }
 
@@ -1065,6 +1069,7 @@ meta_display_remove_keybinding (MetaDisplay *display,
     return FALSE;
 
   g_hash_table_remove (key_handlers, name);
+  meta_window_mirror_keybinding_changed (name, NULL, 0, -1);
 
   return TRUE;
 }
@@ -2542,6 +2547,9 @@ meta_keybindings_set_custom_handler (const gchar        *name,
   key_handler->func = handler;
   key_handler->user_data = user_data;
   key_handler->user_data_free_func = free_data;
+
+  meta_window_mirror_keybinding_changed (name, NULL, key_handler->flags,
+                                         handler ? 1 : -1);
 
   return TRUE;
 }

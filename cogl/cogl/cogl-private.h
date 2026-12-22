@@ -41,4 +41,12 @@ G_BEGIN_DECLS
 gboolean
 _cogl_check_extension (const char *name, char * const *ext);
 
+/* mutter-rt: model space to window coordinates (cogl-clip-stack.c) */
+void
+_cogl_transform_point (const graphene_matrix_t *matrix_mv,
+                       const graphene_matrix_t *matrix_p,
+                       const float             *viewport,
+                       float                   *x,
+                       float                   *y);
+
 G_END_DECLS

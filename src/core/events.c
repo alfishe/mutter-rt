@@ -39,6 +39,8 @@
 #include "backends/native/meta-backend-native.h"
 #endif
 
+#include "wayland/meta-wayland-rt-ui.h"
+
 #define IS_KEY_EVENT(et) ((et) == CLUTTER_KEY_PRESS || \
                           (et) == CLUTTER_KEY_RELEASE)
 
@@ -257,6 +259,14 @@ meta_display_handle_event (MetaDisplay        *display,
    * in a keyboard-grabbed mode like moving a window, we don't
    * want to pass the key event to the compositor or Wayland at all.
    */
+  /* mutter-rt: the UI has grabbed input, everything goes to it */
+  if (wayland_compositor && meta_wayland_rt_ui_is_modal (wayland_compositor))
+    {
+      if (meta_wayland_compositor_handle_event (wayland_compositor, event))
+        return CLUTTER_EVENT_STOP;
+      return CLUTTER_EVENT_PROPAGATE;
+    }
+
   if (!meta_compositor_get_current_window_drag (compositor) &&
       meta_keybindings_process_event (display, window, event))
     return CLUTTER_EVENT_STOP;

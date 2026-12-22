@@ -76,6 +76,8 @@ ClutterStageWindow *_clutter_stage_get_window            (ClutterStage          
 void                _clutter_stage_get_projection_matrix (ClutterStage          *stage,
                                                           graphene_matrix_t     *projection);
 void                _clutter_stage_dirty_projection      (ClutterStage          *stage);
+gboolean            _clutter_stage_call_redraw_hook      (ClutterStage          *stage,
+                                                          ClutterActor          *actor);
 void                _clutter_stage_get_viewport          (ClutterStage          *stage,
                                                           float                 *x,
                                                           float                 *y,

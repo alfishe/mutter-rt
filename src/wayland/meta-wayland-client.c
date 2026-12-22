@@ -249,6 +249,12 @@ meta_wayland_client_new_subprocess (MetaContext          *context,
   g_subprocess_launcher_set_child_setup (launcher, child_setup, context, NULL);
 
   subprocess = g_subprocess_launcher_spawnv (launcher, argv, error);
+  /* mutter-rt: the launcher holds the client's end of the socket pair until
+   * it is finalized, and a launcher made in JS lives until a garbage
+   * collection: while it does, the client's death does not hang the
+   * socket up, and its windows stay for seconds. The launcher is spent
+   * here (another spawn would hand out the same socket). */
+  g_subprocess_launcher_close (launcher);
   if (!subprocess)
     return NULL;
 

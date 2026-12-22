@@ -115,6 +115,10 @@ typedef struct _ClutterStagePrivate
 
   guint actor_needs_immediate_relayout : 1;
   gboolean is_active;
+  guint clear_transparent : 1;
+
+  ClutterStageRedrawHook redraw_hook;
+  gpointer redraw_hook_data;
 } ClutterStagePrivate;
 
 enum
@@ -372,6 +376,7 @@ clutter_stage_do_paint_view (ClutterStage     *stage,
                              ClutterFrame     *frame,
                              const MtkRegion  *redraw_clip)
 {
+  ClutterStagePrivate *priv = clutter_stage_get_instance_private (stage);
   ClutterPaintContext *paint_context;
   MtkRectangle clip_rect;
   g_autoptr (GArray) clip_frusta = NULL;
@@ -423,16 +428,28 @@ clutter_stage_do_paint_view (ClutterStage     *stage,
   if (frame)
     clutter_paint_context_assign_frame (paint_context, frame);
 
-  clutter_actor_get_background_color (CLUTTER_ACTOR (stage), &bg_color);
-  bg_color.alpha = 255;
-
   fb = clutter_stage_view_get_framebuffer (view);
   color_state = clutter_actor_get_color_state (CLUTTER_ACTOR (stage));
 
-  root_node = clutter_root_node_new (fb,
-                                     color_state,
-                                     &bg_color,
-                                     COGL_BUFFER_BIT_DEPTH);
+  /* mutter-rt: the UI's stage is a layer over the core's windows */
+  if (priv->clear_transparent)
+    {
+      cogl_color_init_from_4f (&bg_color, 0.0, 0.0, 0.0, 0.0);
+      root_node = clutter_root_node_new (fb,
+                                         color_state,
+                                         &bg_color,
+                                         COGL_BUFFER_BIT_COLOR |
+                                         COGL_BUFFER_BIT_DEPTH);
+    }
+  else
+    {
+      clutter_actor_get_background_color (CLUTTER_ACTOR (stage), &bg_color);
+      bg_color.alpha = 255;
+      root_node = clutter_root_node_new (fb,
+                                         color_state,
+                                         &bg_color,
+                                         COGL_BUFFER_BIT_DEPTH);
+    }
 
   clutter_paint_node_set_static_name (root_node, "Stage (root)");
   clutter_paint_node_paint (root_node, paint_context);
@@ -2661,6 +2678,95 @@ clutter_stage_paint_to_framebuffer (ClutterStage       *stage,
   clutter_paint_context_destroy (paint_context);
 
   cogl_framebuffer_flush (framebuffer);
+}
+
+void
+clutter_stage_paint_actor_to_framebuffer (ClutterStage       *stage,
+                                          ClutterActor       *actor,
+                                          CoglFramebuffer    *framebuffer,
+                                          const MtkRectangle *rect,
+                                          float               scale,
+                                          ClutterPaintFlag    paint_flags)
+{
+  ClutterStagePrivate *priv = clutter_stage_get_instance_private (stage);
+  ClutterPaintContext *paint_context;
+  g_autoptr (MtkRegion) redraw_clip = NULL;
+  graphene_matrix_t transform;
+  ClutterActor *parent;
+
+  if (paint_flags & CLUTTER_PAINT_FLAG_CLEAR)
+    {
+      CoglColor clear_color;
+
+      cogl_color_init_from_4f (&clear_color, 0.0, 0.0, 0.0, 0.0);
+      cogl_framebuffer_clear (framebuffer, COGL_BUFFER_BIT_COLOR, &clear_color);
+    }
+
+  redraw_clip = mtk_region_create_rectangle (rect);
+  paint_context =
+    clutter_paint_context_new_for_framebuffer (framebuffer,
+                                               redraw_clip,
+                                               paint_flags,
+                                               clutter_actor_get_color_state (CLUTTER_ACTOR (stage)));
+
+  cogl_framebuffer_push_matrix (framebuffer);
+  cogl_framebuffer_set_projection_matrix (framebuffer, &priv->projection);
+  cogl_framebuffer_set_viewport (framebuffer,
+                                 -(rect->x * scale),
+                                 -(rect->y * scale),
+                                 priv->viewport[2] * scale,
+                                 priv->viewport[3] * scale);
+  /* the stage's view and the ancestors' transforms; the actor applies its
+   * own */
+  parent = clutter_actor_get_parent (actor);
+  if (parent)
+    {
+      clutter_actor_get_relative_transformation_matrix (parent,
+                                                        CLUTTER_ACTOR (stage),
+                                                        &transform);
+      graphene_matrix_multiply (&transform, &priv->view, &transform);
+    }
+  else
+    {
+      transform = priv->view;
+    }
+  cogl_framebuffer_set_modelview_matrix (framebuffer, &transform);
+  clutter_actor_paint (actor, paint_context);
+  cogl_framebuffer_pop_matrix (framebuffer);
+
+  clutter_paint_context_destroy (paint_context);
+}
+
+void
+clutter_stage_set_clear_transparent (ClutterStage *stage,
+                                     gboolean      transparent)
+{
+  ClutterStagePrivate *priv = clutter_stage_get_instance_private (stage);
+
+  priv->clear_transparent = !!transparent;
+  clutter_actor_queue_redraw (CLUTTER_ACTOR (stage));
+}
+
+void
+clutter_stage_set_redraw_hook (ClutterStage           *stage,
+                               ClutterStageRedrawHook  hook,
+                               gpointer                user_data)
+{
+  ClutterStagePrivate *priv = clutter_stage_get_instance_private (stage);
+
+  priv->redraw_hook = hook;
+  priv->redraw_hook_data = user_data;
+}
+
+gboolean
+_clutter_stage_call_redraw_hook (ClutterStage *stage,
+                                 ClutterActor *actor)
+{
+  ClutterStagePrivate *priv = clutter_stage_get_instance_private (stage);
+
+  if (priv->redraw_hook)
+    return priv->redraw_hook (stage, actor, priv->redraw_hook_data);
+  return FALSE;
 }
 
 /**

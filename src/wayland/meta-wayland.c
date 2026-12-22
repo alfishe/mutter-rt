@@ -70,6 +70,7 @@
 #include "wayland/meta-wayland-xdg-toplevel-tag.h"
 
 #ifdef HAVE_XWAYLAND
+#include "wayland/meta-wayland-rt-ui.h"
 #include "wayland/meta-wayland-x11-interop.h"
 #include "wayland/meta-xwayland-grab-keyboard.h"
 #include "wayland/meta-xwayland-private.h"
@@ -1071,6 +1072,8 @@ meta_wayland_compositor_new (MetaContext *context)
       meta_wayland_eglstream_controller_init (compositor);
   }
 #endif /* HAVE_WAYLAND_EGLSTREAM */
+
+  meta_wayland_rt_ui_init (compositor);
 
 #ifdef HAVE_XWAYLAND
   meta_wayland_x11_interop_init (compositor);

@@ -3938,21 +3938,38 @@ static void
 _clutter_actor_stop_transitions (ClutterActor *self)
 {
   const ClutterAnimationInfo *info;
+  g_autoptr (GPtrArray) names = NULL;
   GHashTableIter iter;
-  gpointer value;
+  gpointer key;
+  unsigned int i;
 
   info = _clutter_actor_get_animation_info_or_defaults (self);
   if (info->transitions == NULL)
     return;
 
+  /* Stopping or removing a transition runs its handlers ("stopped" and
+   * others), which may add or remove transitions of this actor: go by
+   * the names taken before, not by an iterator of the table.
+   */
+  names = g_ptr_array_new_with_free_func (g_free);
   g_hash_table_iter_init (&iter, info->transitions);
-  while (g_hash_table_iter_next (&iter, NULL, &value))
+  while (g_hash_table_iter_next (&iter, &key, NULL))
+    g_ptr_array_add (names, g_strdup (key));
+
+  for (i = 0; i < names->len; i++)
     {
-      TransitionClosure *closure = value;
+      TransitionClosure *closure;
+
+      info = _clutter_actor_get_animation_info_or_defaults (self);
+      if (info->transitions == NULL)
+        break;
+      closure = g_hash_table_lookup (info->transitions, names->pdata[i]);
+      if (closure == NULL)
+        continue;  /* removed by an earlier one's handler */
 
       if (clutter_transition_get_remove_on_complete (closure->transition))
         {
-          g_hash_table_iter_remove (&iter);
+          g_hash_table_remove (info->transitions, names->pdata[i]);
         }
       else
         {
@@ -14880,6 +14897,12 @@ add_actor_to_redraw_clip (ClutterActor       *self,
 {
   ClutterActorPrivate *priv = self->priv;
   ClutterStage *stage = CLUTTER_STAGE (_clutter_actor_get_stage_internal (self));
+
+  if (_clutter_stage_call_redraw_hook (stage, self))
+    {
+      priv->next_redraw_clips->len = 0;
+      return;
+    }
 
   if (priv->next_redraw_clips->len != 0)
     {

@@ -31,6 +31,7 @@
 #include "compositor/compositor-private.h"
 #include "core/util-private.h"
 #include "core/window-private.h"
+#include "core/window-mirror.h"
 #include "meta/workspace.h"
 
 static void
@@ -126,6 +127,10 @@ meta_window_delete (MetaWindow  *window,
 void
 meta_window_kill (MetaWindow *window)
 {
+  if (meta_window_mirror_intercept (window, META_MIRROR_REQUEST_KILL,
+                                    0, 0, 0, 0))
+    return;
+
   pid_t pid = meta_window_get_pid (window);
 
   if (pid > 0)

@@ -37,3 +37,10 @@ void meta_wayland_init_single_pixel_buffer_manager (MetaWaylandCompositor *compo
 void meta_wayland_single_pixel_buffer_free (MetaWaylandSinglePixelBuffer *single_pixel_buffer);
 
 gboolean meta_wayland_single_pixel_buffer_is_opaque_black (MetaWaylandSinglePixelBuffer *single_pixel_buffer);
+
+/* mutter-rt: premultiplied, 0..0xffffffff each */
+void meta_wayland_single_pixel_buffer_get_color (MetaWaylandSinglePixelBuffer *single_pixel_buffer,
+                                                 uint32_t                     *r,
+                                                 uint32_t                     *g,
+                                                 uint32_t                     *b,
+                                                 uint32_t                     *a);

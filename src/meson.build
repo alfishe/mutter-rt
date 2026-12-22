@@ -18,6 +18,7 @@ mutter_pkg_deps = [
   glib_dep,
   gsettings_desktop_schemas_dep,
   wayland_server_dep,
+  wayland_client_dep,
 ]
 
 mutter_pkg_private_deps = [
@@ -314,6 +315,8 @@ mutter_sources = [
   'compositor/meta-texture-mipmap.c',
   'compositor/meta-texture-mipmap.h',
   'compositor/meta-window-actor.c',
+  'compositor/meta-window-actor-mirror.c',
+  'compositor/meta-window-actor-mirror.h',
   'compositor/meta-window-actor-private.h',
   'compositor/meta-window-drag.c',
   'compositor/meta-window-drag.h',
@@ -381,6 +384,8 @@ mutter_sources = [
   'core/util.c',
   'core/util-private.h',
   'core/window.c',
+  'core/window-mirror.c',
+  'core/window-mirror.h',
   'core/window-private.h',
   'core/workspace.c',
   'core/workspace-private.h',
@@ -567,6 +572,12 @@ mutter_sources += [
   'wayland/meta-wayland-fractional-scale.h',
   'wayland/meta-wayland-gtk-shell.c',
   'wayland/meta-wayland-gtk-shell.h',
+  'wayland/meta-wayland-rt-layer.c',
+  'wayland/meta-wayland-rt-layer.h',
+  'wayland/meta-wayland-rt-ui.c',
+  'wayland/meta-wayland-rt-ui-client.c',
+  'wayland/meta-wayland-rt-ui-client.h',
+  'wayland/meta-wayland-rt-ui.h',
   'wayland/meta-wayland.h',
   'wayland/meta-wayland-idle-inhibit.c',
   'wayland/meta-wayland-idle-inhibit.h',
@@ -1063,6 +1074,7 @@ wayland_protocols = [
   ['fractional-scale', 'staging', 1, ],
   ['fifo', 'staging', 1, ],
   ['gtk-shell', 'private', ],
+  ['mutter-rt-ui', 'private', ],
   ['idle-inhibit', 'unstable', 1, ],
   ['keyboard-shortcuts-inhibit', 'unstable', 1, ],
   ['linux-dmabuf', 'stable', 1, ],
@@ -1143,6 +1155,8 @@ endforeach
 message('Generated code for @0@ wayland protocols'.format(wayland_protocol_sources.length()))
 
 mutter_built_sources += wayland_protocol_server_headers
+# mutter-rt: the UI process is a client of the core
+mutter_built_sources += wayland_protocol_client_headers
 mutter_built_sources += wayland_protocol_sources
 
 subdir('meta')

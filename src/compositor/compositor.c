@@ -60,6 +60,8 @@
 #include "compositor/meta-later-private.h"
 #include "compositor/meta-window-actor-private.h"
 #include "compositor/meta-window-actor-wayland.h"
+#include "compositor/meta-window-actor-mirror.h"
+#include "core/window-mirror.h"
 #include "compositor/meta-window-group-private.h"
 #include "core/startup-notification-private.h"
 #include "core/util-private.h"
@@ -72,6 +74,7 @@
 #include "meta/prefs.h"
 #include "meta/window.h"
 #include "wayland/meta-wayland-private.h"
+#include "wayland/meta-wayland-rt-ui.h"
 
 #ifdef HAVE_XWAYLAND
 #include <X11/extensions/Xcomposite.h>
@@ -357,6 +360,10 @@ meta_compositor_real_add_window (MetaCompositor    *compositor,
     default:
       g_return_if_reached ();
     }
+
+  /* mutter-rt UI: a window of the core */
+  if (META_IS_WINDOW_MIRROR (window))
+    window_actor_type = META_TYPE_WINDOW_ACTOR_MIRROR;
 
   window_actor = g_object_new (window_actor_type,
                                "meta-window", window,
@@ -1500,6 +1507,10 @@ meta_compositor_show_window_menu (MetaCompositor     *compositor,
 {
   MetaCompositorPrivate *priv =
     meta_compositor_get_instance_private (compositor);
+
+  /* mutter-rt: the UI's window menu */
+  if (meta_wayland_rt_ui_show_window_menu (priv->display, window, menu, x, y))
+    return;
 
   meta_plugin_manager_show_window_menu (priv->plugin_mgr, window, menu, x, y);
 }

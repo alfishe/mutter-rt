@@ -35,6 +35,19 @@ struct _MetaWaylandSinglePixelBuffer
   uint32_t a;
 };
 
+void
+meta_wayland_single_pixel_buffer_get_color (MetaWaylandSinglePixelBuffer *single_pixel_buffer,
+                                            uint32_t                     *r,
+                                            uint32_t                     *g,
+                                            uint32_t                     *b,
+                                            uint32_t                     *a)
+{
+  *r = single_pixel_buffer->r;
+  *g = single_pixel_buffer->g;
+  *b = single_pixel_buffer->b;
+  *a = single_pixel_buffer->a;
+}
+
 static void
 buffer_destroy (struct wl_client   *client,
                 struct wl_resource *resource)

@@ -112,6 +112,16 @@ meta_launch_context_constructed (GObject *object)
   x11_display = getenv ("DISPLAY");
   wayland_display = getenv ("WAYLAND_DISPLAY");
 
+  /* mutter-rt: in the UI process (gnome-shell on its own compositor, shown
+   * in the session by ui-bridge) applications belong to the session's
+   * compositor, not to the one the UI runs on. */
+  if (g_strcmp0 (getenv ("MUTTER_RT_APP_WAYLAND_DISPLAY"), "") > 0)
+    {
+      wayland_display = getenv ("MUTTER_RT_APP_WAYLAND_DISPLAY");
+      x11_display = NULL;
+      g_app_launch_context_unsetenv (G_APP_LAUNCH_CONTEXT (context), "DISPLAY");
+    }
+
   if (x11_display)
     {
       g_app_launch_context_setenv (G_APP_LAUNCH_CONTEXT (context),

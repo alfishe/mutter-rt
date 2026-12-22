@@ -25,6 +25,7 @@
 #include "wayland/meta-window-wayland.h"
 
 #include <errno.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "backends/meta-backend-private.h"
@@ -80,6 +81,8 @@ struct _MetaWindowWayland
   gboolean has_been_shown;
 
   gboolean is_suspended;
+
+  gboolean is_ui_layer;
 };
 
 struct _MetaWindowWaylandClass
@@ -1028,6 +1031,97 @@ meta_window_wayland_stage_to_protocol_size (MetaWindow *window,
     *protocol_h = stage_h;
 }
 
+/*
+ * mutter-rt: the UI layer. GNOME's UI (panel, dock, overview, background)
+ * runs as gnome-shell on a compositor of its own; tools/rt-test/ui-bridge
+ * shows its picture here as one surface with this app id. Here it is the
+ * desktop: below every window, never raised, on all workspaces. Its title
+ * carries the UI's work area, "... struts TOP LEFT RIGHT BOTTOM", which
+ * becomes this compositor's work area, so maximized windows leave the panel
+ * and the dock visible. MUTTER_RT_UI_LAYER=0 turns it off (a plain window).
+ */
+#define UI_LAYER_APP_ID "org.mutter_rt.UiLayer"
+
+void
+meta_window_wayland_ui_layer_app_id_changed (MetaWindow *window,
+                                             const char *app_id)
+{
+  MetaWindowWayland *wl_window = META_WINDOW_WAYLAND (window);
+
+  if (wl_window->is_ui_layer || g_strcmp0 (app_id, UI_LAYER_APP_ID) != 0)
+    return;
+
+  wl_window->is_ui_layer = TRUE;
+  meta_window_set_type (window, META_WINDOW_DESKTOP);
+  meta_window_stick (window);
+  meta_window_wayland_ui_layer_title_changed (window);
+}
+
+void
+meta_window_wayland_ui_layer_title_changed (MetaWindow *window)
+{
+  if (META_WINDOW_WAYLAND (window)->is_ui_layer)
+    meta_window_update_struts (window);
+}
+
+static gboolean
+meta_window_wayland_update_struts (MetaWindow *window)
+{
+  MetaWindowWayland *wl_window = META_WINDOW_WAYLAND (window);
+  const char *s = window->title ? strstr (window->title, "struts ") : NULL;
+  int side[4] = { 0 }; /* top, left, right, bottom */
+  GSList *new_struts = NULL, *a, *b;
+  int w, h, i;
+  gboolean changed;
+
+  if (wl_window->is_ui_layer && s &&
+      sscanf (s, "struts %d %d %d %d", &side[0], &side[1], &side[2], &side[3]) == 4)
+    {
+      meta_display_get_size (window->display, &w, &h);
+      for (i = 0; i < 4; i++)
+        {
+          MetaStrut *strut;
+          int t = side[i];
+
+          if (t <= 0)
+            continue;
+          strut = g_new0 (MetaStrut, 1);
+          switch (i)
+            {
+            case 0:
+              strut->side = META_SIDE_TOP;
+              strut->rect = (MtkRectangle) { 0, 0, w, t };
+              break;
+            case 1:
+              strut->side = META_SIDE_LEFT;
+              strut->rect = (MtkRectangle) { 0, 0, t, h };
+              break;
+            case 2:
+              strut->side = META_SIDE_RIGHT;
+              strut->rect = (MtkRectangle) { w - t, 0, t, h };
+              break;
+            default:
+              strut->side = META_SIDE_BOTTOM;
+              strut->rect = (MtkRectangle) { 0, h - t, w, t };
+              break;
+            }
+          new_struts = g_slist_append (new_struts, strut);
+        }
+    }
+
+  for (a = window->struts, b = new_struts; a && b; a = a->next, b = b->next)
+    {
+      MetaStrut *x = a->data, *y = b->data;
+
+      if (x->side != y->side || !mtk_rectangle_equal (&x->rect, &y->rect))
+        break;
+    }
+  changed = a != NULL || b != NULL;
+  g_slist_free_full (window->struts, g_free);
+  window->struts = new_struts;
+  return changed;
+}
+
 static void
 meta_window_wayland_stage_to_protocol (MetaWindow          *window,
                                        int                  stage_x,
@@ -1293,6 +1387,7 @@ meta_window_wayland_class_init (MetaWindowWaylandClass *klass)
   window_class->can_ping = meta_window_wayland_can_ping;
   window_class->are_updates_frozen = meta_window_wayland_are_updates_frozen;
   window_class->calculate_layer = meta_window_wayland_calculate_layer;
+  window_class->update_struts = meta_window_wayland_update_struts;
   window_class->is_focus_async = meta_window_wayland_is_focus_async;
   window_class->get_wayland_surface = meta_window_wayland_get_wayland_surface;
   window_class->set_transient_for = meta_window_wayland_set_transient_for;

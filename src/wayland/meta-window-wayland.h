@@ -86,3 +86,8 @@ gboolean meta_window_wayland_get_pending_serial (MetaWindowWayland *wl_window,
                                                  uint32_t          *serial);
 
 MetaWaylandClient * meta_window_wayland_get_client (MetaWindowWayland *wl_window);
+
+void meta_window_wayland_ui_layer_app_id_changed (MetaWindow *window,
+                                                  const char *app_id);
+
+void meta_window_wayland_ui_layer_title_changed (MetaWindow *window);

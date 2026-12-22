@@ -76,6 +76,34 @@ void clutter_stage_capture_view_into (ClutterStage     *stage,
 CLUTTER_EXPORT
 void clutter_stage_clear_stage_views (ClutterStage *stage);
 
+/* mutter-rt, the UI role: clear to transparent black instead of the
+ * opaque background colour */
+CLUTTER_EXPORT
+void clutter_stage_set_clear_transparent (ClutterStage *stage,
+                                          gboolean      transparent);
+
+/* mutter-rt, the UI role: called for every actor that adds to the redraw
+ * clip (its redraw has been queued and is being collected); TRUE: the
+ * actor's redraw does not damage the stage's views */
+typedef gboolean (* ClutterStageRedrawHook) (ClutterStage *stage,
+                                             ClutterActor *actor,
+                                             gpointer      user_data);
+
+CLUTTER_EXPORT
+void clutter_stage_set_redraw_hook (ClutterStage           *stage,
+                                    ClutterStageRedrawHook  hook,
+                                    gpointer                user_data);
+
+/* clutter_stage_paint_to_framebuffer () for one actor of the stage (and
+ * its children) */
+CLUTTER_EXPORT
+void clutter_stage_paint_actor_to_framebuffer (ClutterStage       *stage,
+                                               ClutterActor       *actor,
+                                               CoglFramebuffer    *framebuffer,
+                                               const MtkRectangle *rect,
+                                               float               scale,
+                                               ClutterPaintFlag    paint_flags);
+
 CLUTTER_EXPORT
 void clutter_stage_view_assign_next_scanout (ClutterStageView *stage_view,
                                              CoglScanout      *scanout);

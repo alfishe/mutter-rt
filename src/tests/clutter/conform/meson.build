@@ -24,6 +24,7 @@ clutter_conform_tests_actor_tests = [
   'actor-pivot-point',
   'actor-shader-effect',
   'actor-size',
+  'actor-transitions-reentrancy',
 ]
 
 clutter_conform_tests_classes_tests = []
@@ -44,7 +45,10 @@ clutter_conform_tests_general_tests = [
   'color-state-transform',
   'frame-clock',
   'frame-clock-passive',
+  'frame-clock-estimate',
+  'main-loop-gate',
   'frame-clock-timeline',
+  'timeline-first-step',
   'grab',
   'gesture',
   'gesture-relationship',

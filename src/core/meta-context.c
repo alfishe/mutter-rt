@@ -24,6 +24,7 @@
 #include <sys/resource.h>
 
 #include "backends/meta-backend-private.h"
+#include "clutter/clutter-main-loop-gate.h"
 #include "compositor/meta-plugin-manager.h"
 #include "core/display-private.h"
 #include "core/meta-service-channel.h"
@@ -90,6 +91,9 @@ typedef struct _MetaContextPrivate
 
   GMainLoop *main_loop;
   GError *termination_error;
+  /* mutter-rt: holds the loop's least urgent sources back (the UI's) */
+  MetaMainLoopHoldFunc hold_func;
+  gpointer hold_data;
 #ifdef RLIMIT_NOFILE
   struct rlimit saved_rlimit_nofile;
 #endif
@@ -503,7 +507,36 @@ meta_context_run_main_loop (MetaContext  *context,
     }
 
   priv->state = META_CONTEXT_STATE_RUNNING;
-  g_main_loop_run (priv->main_loop);
+  if (priv->hold_func)
+    {
+      ClutterMainLoopGate *gate = clutter_main_loop_gate_new (NULL);
+      int64_t held_since_us = 0;
+
+      /* running from the start, as g_main_loop_run () would have it:
+       * meta_context_terminate () quits it */
+      g_main_loop_unref (priv->main_loop);
+      priv->main_loop = g_main_loop_new (NULL, TRUE);
+      while (g_main_loop_is_running (priv->main_loop))
+        {
+          if (clutter_main_loop_gate_iterate (gate, priv->hold_func (priv->hold_data)))
+            {
+              if (!held_since_us)
+                held_since_us = g_get_monotonic_time ();
+            }
+          else if (held_since_us)
+            {
+              meta_topic (META_DEBUG_RENDER,
+                          "mutter-rt: least urgent sources held for %" G_GINT64_FORMAT " us",
+                          g_get_monotonic_time () - held_since_us);
+              held_since_us = 0;
+            }
+        }
+      clutter_main_loop_gate_free (gate);
+    }
+  else
+    {
+      g_main_loop_run (priv->main_loop);
+    }
   priv->state = META_CONTEXT_STATE_TERMINATED;
   g_clear_pointer (&priv->main_loop, g_main_loop_unref);
 
@@ -514,6 +547,22 @@ meta_context_run_main_loop (MetaContext  *context,
     }
 
   return TRUE;
+}
+
+/*
+ * mutter-rt: FUNC tells, before each iteration of the main loop, until when
+ * sources of G_PRIORITY_LOW and below wait (CLOCK_MONOTONIC, µs; -1: they
+ * do not), clutter-main-loop-gate.h. Set before the loop runs.
+ */
+void
+meta_context_set_main_loop_hold (MetaContext          *context,
+                                 MetaMainLoopHoldFunc  func,
+                                 gpointer              data)
+{
+  MetaContextPrivate *priv = meta_context_get_instance_private (context);
+
+  priv->hold_func = func;
+  priv->hold_data = data;
 }
 
 void

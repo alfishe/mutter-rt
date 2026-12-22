@@ -29,6 +29,7 @@
 #include <unistd.h>
 
 #include "core/window-private.h"
+#include "core/window-mirror.h"
 #include "core/workspace-private.h"
 #include "meta/meta-enum-types.h"
 #include "meta/prefs.h"
@@ -294,6 +295,19 @@ meta_workspace_manager_remove_workspace (MetaWorkspaceManager *workspace_manager
                                          MetaWorkspace        *workspace,
                                          guint32               timestamp)
 {
+  if (meta_window_mirror_ui_requests ())
+    {
+      /* mutter-rt UI: the core does the same; here at once too, as the
+       * shell expects (its dynamic workspaces), with mutter's code (what it
+       * does to windows is the core's to do: not requested) */
+      meta_window_mirror_get_backend ()->workspace_remove (meta_workspace_index (workspace),
+                                                           timestamp);
+      meta_window_mirror_begin_apply ();
+      meta_workspace_manager_remove_workspace (workspace_manager, workspace, timestamp);
+      meta_window_mirror_end_apply ();
+      return;
+    }
+
   GList *l;
   GList *next;
   MetaWorkspace *neighbour = NULL;
@@ -375,6 +389,22 @@ meta_workspace_manager_append_new_workspace (MetaWorkspaceManager *workspace_man
                                              gboolean              activate,
                                              guint32               timestamp)
 {
+  if (meta_window_mirror_ui_requests ())
+    {
+      MetaWorkspace *added;
+
+      /* mutter-rt UI: as remove_workspace */
+      meta_window_mirror_get_backend ()->workspace_append (timestamp);
+      meta_window_mirror_begin_apply ();
+      added = meta_workspace_manager_append_new_workspace (workspace_manager,
+                                                           activate, timestamp);
+      meta_window_mirror_end_apply ();
+      if (added && activate)
+        meta_window_mirror_get_backend ()->workspace_activate (meta_workspace_index (added),
+                                                               timestamp);
+      return added;
+    }
+
   MetaWorkspace *w;
   int new_num;
 
@@ -406,6 +436,9 @@ meta_workspace_manager_update_num_workspaces (MetaWorkspaceManager *workspace_ma
                                               guint32               timestamp,
                                               int                   new_num)
 {
+  if (meta_window_mirror_ui_requests ())
+    return;  /* mutter-rt UI: the core's count (the core has the prefs) */
+
   int old_num;
   GList *l;
   int i = 0;
@@ -493,6 +526,17 @@ meta_workspace_manager_reorder_workspace (MetaWorkspaceManager *workspace_manage
                                           MetaWorkspace        *workspace,
                                           int                   new_index)
 {
+  if (meta_window_mirror_ui_requests ())
+    {
+      /* mutter-rt UI: as remove_workspace */
+      meta_window_mirror_get_backend ()->workspace_reorder (meta_workspace_index (workspace),
+                                                            new_index);
+      meta_window_mirror_begin_apply ();
+      meta_workspace_manager_reorder_workspace (workspace_manager, workspace, new_index);
+      meta_window_mirror_end_apply ();
+      return;
+    }
+
   GList *l;
   GList *from, *to;
   int index;
