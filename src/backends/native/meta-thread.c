@@ -345,7 +345,10 @@ request_realtime_scheduling (MetaThread  *thread,
 
   meta_topic (META_DEBUG_BACKEND,
               "Setting soft and hard RLIMIT_RTTIME limit to %lu", rttime);
-  rl.rlim_cur = rttime;
+  /* mutter-rt: a lower soft limit is the main thread's budget (SIGXCPU
+   * demotes it, meta-backend-native.c), keep it */
+  if (getrlimit (RLIMIT_RTTIME, &rl) != 0 || rl.rlim_cur > (rlim_t) rttime)
+    rl.rlim_cur = rttime;
   rl.rlim_max = rttime;
 
   if (setrlimit (RLIMIT_RTTIME, &rl) != 0)

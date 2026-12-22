@@ -37,7 +37,15 @@
 #include "backends/native/meta-input-thread.h"
 
 #include <drm_fourcc.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <glib-unix.h>
+#include <sched.h>
+#include <signal.h>
 #include <stdlib.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 
 #include "backends/meta-a11y-manager.h"
 #include "backends/meta-color-manager.h"
@@ -750,10 +758,295 @@ init_gpus (MetaBackendNative  *native,
   return TRUE;
 }
 
+/*
+ * MUTTER_RT_MAIN_REALTIME=1: the main thread (Wayland, compositing, the
+ * frame clock: the path of every application frame) is scheduled real time
+ * through RTKit, one priority below the KMS thread, so a loaded machine
+ * cannot delay a frame. Opt-in while GNOME's UI (JS) still runs in this
+ * process: it must never run on a real-time thread. The process limit
+ * RLIMIT_RTTIME is the one the KMS thread sets (hard), the main thread has
+ * half of it (soft): past that it is demoted for a second instead of the
+ * session being killed.
+ */
+/* RTKit without Properties.GetAll leaves the proxy's cache empty
+ * (as in meta-thread.c) */
+static GVariant *
+get_rtkit_property (MetaDBusRealtimeKit1 *rtkit,
+                    const char           *name)
+{
+  g_autoptr (GVariant) reply = NULL;
+  GVariant *value = NULL;
+
+  reply = g_dbus_connection_call_sync (
+    g_dbus_proxy_get_connection (G_DBUS_PROXY (rtkit)),
+    "org.freedesktop.RealtimeKit1", "/org/freedesktop/RealtimeKit1",
+    "org.freedesktop.DBus.Properties", "Get",
+    g_variant_new ("(ss)", "org.freedesktop.RealtimeKit1", name),
+    G_VARIANT_TYPE ("(v)"), G_DBUS_CALL_FLAGS_NO_AUTO_START, -1, NULL, NULL);
+  if (reply)
+    g_variant_get (reply, "(v)", &value);
+  return value;
+}
+
+/*
+ * Over budget: a real-time thread (the main thread, the KMS thread) busy
+ * without sleeping for the soft limit (half of RTKit's RTTimeUSecMax,
+ * MUTTER_RT_MAIN_RTTIME_SOFT_US), e.g. a monitor change to a large size
+ * with windows reconfiguring. The kernel sends SIGXCPU to that thread: the
+ * handler puts it back to SCHED_OTHER and sets the soft limit again (the
+ * kernel raises it by a second, past the hard one: the next time would be
+ * SIGKILL for any real-time thread), async-signal-safe (syscalls and a pipe
+ * write); the main loop asks RTKit for real time again a second later.
+ * Without it the hard limit kills the whole session.
+ */
+typedef struct
+{
+  pid_t tid;
+  int priority;
+} RtDemotion;
+
+static struct {
+  MetaDBusRealtimeKit1 *rtkit;
+  int32_t priority;
+  pid_t tid;
+  struct rlimit limit;
+  int pipe[2];
+  GArray *demoted;
+  guint promote_id;
+  unsigned int demotions;
+} main_rt = { .pipe = { -1, -1 } };
+
+/* the threads that were real time at the start (the main thread, the KMS
+ * thread; new threads do not inherit it: SCHED_RESET_ON_FORK), read by the
+ * handler: SIGXCPU may reach another thread than the one over budget, all
+ * of them are demoted */
+#define MAX_RT_THREADS 8
+
+static pid_t rt_tids[MAX_RT_THREADS];
+static volatile sig_atomic_t n_rt_tids;
+
+static void
+on_sigxcpu (int signum)
+{
+  int saved_errno = errno;
+  int i;
+
+  for (i = 0; i < n_rt_tids; i++)
+    {
+      struct sched_param param = { 0 };
+      RtDemotion demotion = { .tid = rt_tids[i] };
+      long policy;
+
+      policy = syscall (SYS_sched_getscheduler, demotion.tid);
+      if (policy < 0 ||
+          (policy & ~SCHED_RESET_ON_FORK) == SCHED_OTHER ||
+          syscall (SYS_sched_getparam, demotion.tid, &param) != 0)
+        continue;
+      demotion.priority = param.sched_priority;
+      param.sched_priority = 0;
+      /* unprivileged, SCHED_RESET_ON_FORK cannot be cleared (EPERM) */
+      if (syscall (SYS_sched_setscheduler, demotion.tid,
+                   SCHED_OTHER | SCHED_RESET_ON_FORK, &param) != 0)
+        continue;
+      if (main_rt.pipe[1] >= 0 &&
+          write (main_rt.pipe[1], &demotion, sizeof demotion) < 0)
+        {
+          /* full: the thread stays demoted */
+        }
+    }
+  if (main_rt.limit.rlim_max)
+    syscall (SYS_prlimit64, 0, RLIMIT_RTTIME, &main_rt.limit, NULL);
+  errno = saved_errno;
+}
+
+static void
+find_rt_threads (void)
+{
+  g_autoptr (GDir) dir = g_dir_open ("/proc/self/task", 0, NULL);
+  const char *name;
+  int n = 0;
+
+  while (dir && (name = g_dir_read_name (dir)) && n < MAX_RT_THREADS)
+    {
+      pid_t tid = (pid_t) g_ascii_strtoll (name, NULL, 10);
+      long policy = syscall (SYS_sched_getscheduler, tid);
+
+      if (policy >= 0 && (policy & ~SCHED_RESET_ON_FORK) != SCHED_OTHER &&
+          (policy & ~SCHED_RESET_ON_FORK) != SCHED_BATCH &&
+          (policy & ~SCHED_RESET_ON_FORK) != SCHED_IDLE)
+        rt_tids[n++] = tid;
+    }
+  n_rt_tids = n;
+}
+
+static char *
+thread_name (pid_t tid)
+{
+  g_autofree char *path = g_strdup_printf ("/proc/self/task/%d/comm", tid);
+  char *name = NULL;
+
+  if (!g_file_get_contents (path, &name, NULL, NULL))
+    return g_strdup_printf ("%d", tid);
+  return g_strstrip (name);
+}
+
+static gboolean
+make_thread_realtime (pid_t     tid,
+                      int       priority,
+                      GError  **error)
+{
+  if (setrlimit (RLIMIT_RTTIME, &main_rt.limit) != 0)
+    {
+      g_set_error (error, G_IO_ERROR, g_io_error_from_errno (errno),
+                   "RLIMIT_RTTIME: %s", g_strerror (errno));
+      return FALSE;
+    }
+  return meta_dbus_realtime_kit1_call_make_thread_realtime_sync (
+    main_rt.rtkit, (guint64) tid, priority, NULL, error);
+}
+
+static gboolean
+promote_threads (gpointer user_data)
+{
+  guint i;
+
+  main_rt.promote_id = 0;
+  for (i = 0; i < main_rt.demoted->len; i++)
+    {
+      RtDemotion *d = &g_array_index (main_rt.demoted, RtDemotion, i);
+      g_autofree char *name = thread_name (d->tid);
+      g_autoptr (GError) error = NULL;
+
+      if (!make_thread_realtime (d->tid, d->priority, &error))
+        {
+          g_dbus_error_strip_remote_error (error);
+          g_warning ("mutter-rt: thread %s not real time again: %s",
+                     name, error->message);
+          continue;
+        }
+      g_message ("mutter-rt: thread %s is real time again (priority %d)",
+                 name, d->priority);
+    }
+  g_array_set_size (main_rt.demoted, 0);
+  find_rt_threads ();
+  return G_SOURCE_REMOVE;
+}
+
+static gboolean
+on_demoted (int          fd,
+            GIOCondition condition,
+            gpointer     user_data)
+{
+  RtDemotion demotion;
+
+  while (read (fd, &demotion, sizeof demotion) == sizeof demotion)
+    {
+      g_autofree char *name = thread_name (demotion.tid);
+      guint i;
+
+      main_rt.demotions++;
+      g_warning ("mutter-rt: a thread was busy past its real time budget, "
+                 "thread %s on normal scheduling for a second (%u so far)",
+                 name, main_rt.demotions);
+      if (demotion.priority <= 0)
+        continue;
+      for (i = 0; i < main_rt.demoted->len; i++)
+        if (g_array_index (main_rt.demoted, RtDemotion, i).tid == demotion.tid)
+          break;
+      if (i == main_rt.demoted->len)
+        g_array_append_val (main_rt.demoted, demotion);
+    }
+  if (!main_rt.promote_id && main_rt.demoted->len > 0)
+    main_rt.promote_id = g_timeout_add_seconds (1, promote_threads, NULL);
+  return G_SOURCE_CONTINUE;
+}
+
+static void
+maybe_make_main_thread_realtime (void)
+{
+  g_autoptr (MetaDBusRealtimeKit1) rtkit = NULL;
+  g_autoptr (GError) error = NULL;
+  struct sigaction sa = { 0 };
+  const char *soft_env;
+  int32_t priority;
+  int64_t rttime;
+  int64_t soft;
+
+  if (g_strcmp0 (g_getenv ("MUTTER_RT_MAIN_REALTIME"), "1") != 0)
+    return;
+
+  rtkit = meta_dbus_realtime_kit1_proxy_new_for_bus_sync (
+    G_BUS_TYPE_SYSTEM, G_DBUS_PROXY_FLAGS_DO_NOT_CONNECT_SIGNALS,
+    "org.freedesktop.RealtimeKit1", "/org/freedesktop/RealtimeKit1",
+    NULL, &error);
+  if (!rtkit)
+    {
+      g_warning ("main thread not real time: RTKit: %s", error->message);
+      return;
+    }
+  priority = meta_dbus_realtime_kit1_get_max_realtime_priority (rtkit);
+  rttime = meta_dbus_realtime_kit1_get_rttime_usec_max (rtkit);
+  if (priority == 0)
+    {
+      g_autoptr (GVariant) v = get_rtkit_property (rtkit, "MaxRealtimePriority");
+      if (v)
+        priority = g_variant_get_int32 (v);
+    }
+  if (rttime == 0)
+    {
+      g_autoptr (GVariant) v = get_rtkit_property (rtkit, "RTTimeUSecMax");
+      if (v)
+        rttime = g_variant_get_int64 (v);
+    }
+  if (priority <= 0 || rttime <= 0)
+    {
+      g_warning ("main thread not real time: RTKit gives priority %d, "
+                 "RTTimeUSecMax %" G_GINT64_FORMAT, priority, rttime);
+      return;
+    }
+
+  soft = rttime / 2;
+  soft_env = g_getenv ("MUTTER_RT_MAIN_RTTIME_SOFT_US");
+  if (soft_env && g_ascii_strtoll (soft_env, NULL, 10) > 0)
+    soft = MIN (g_ascii_strtoll (soft_env, NULL, 10), rttime);
+
+  if (pipe2 (main_rt.pipe, O_CLOEXEC | O_NONBLOCK) != 0)
+    {
+      g_warning ("main thread not real time: pipe: %s", g_strerror (errno));
+      return;
+    }
+  main_rt.demoted = g_array_new (FALSE, FALSE, sizeof (RtDemotion));
+  g_unix_fd_add (main_rt.pipe[0], G_IO_IN, on_demoted, NULL);
+  main_rt.tid = (pid_t) syscall (SYS_gettid);
+  sa.sa_handler = on_sigxcpu;
+  sa.sa_flags = SA_RESTART;
+  sigemptyset (&sa.sa_mask);
+  sigaction (SIGXCPU, &sa, NULL);
+
+  main_rt.limit.rlim_cur = soft;
+  main_rt.limit.rlim_max = rttime;
+  if (priority > 1)
+    priority--;
+  main_rt.rtkit = g_steal_pointer (&rtkit);
+  main_rt.priority = priority;
+  if (!make_thread_realtime (main_rt.tid, priority, &error))
+    {
+      g_dbus_error_strip_remote_error (error);
+      g_warning ("main thread not real time: %s", error->message);
+      return;
+    }
+  find_rt_threads ();
+  g_message ("Made the main thread real time scheduled (priority %d, "
+             "budget %" G_GINT64_FORMAT " us, %d real-time threads)",
+             priority, soft, (int) n_rt_tids);
+}
+
 static void
 on_started (MetaContext *context,
             MetaBackend *backend)
 {
+  maybe_make_main_thread_realtime ();
+
   ClutterBackend *clutter_backend = meta_backend_get_clutter_backend (backend);
   ClutterSeat *seat;
 
