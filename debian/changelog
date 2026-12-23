@@ -1,3 +1,10 @@
+mutter (50.1-0ubuntu2.6+rt3) resolute; urgency=medium
+
+  * X11: no crash without the frames client (its binary missing): X11
+    windows go without server side decorations instead.
+
+ -- mutter-rt <mutter-rt@users.noreply.github.com>  Wed, 23 Dec 2026 19:30:00 -0500
+
 mutter (50.1-0ubuntu2.6+rt2) resolute; urgency=medium
 
   * The UI process renders on the core's GPU (the core passes its render

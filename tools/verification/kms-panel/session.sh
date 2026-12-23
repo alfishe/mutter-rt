@@ -6,12 +6,12 @@ set -u
 O=$1 S=$2 CAD=$3
 F=$O/facts
 : > "$F"
+echo "session_id $XDG_SESSION_ID" >> "$F"
 for i in $(seq 50); do
   [ "$(loginctl show-session "$XDG_SESSION_ID" -p Active --value)" = yes ] && break
   sleep 0.2
 done
 echo "session_active $(loginctl show-session "$XDG_SESSION_ID" -p Active --value)" >> "$F"
-echo "session_id $XDG_SESSION_ID" >> "$F"
 export XDG_RUNTIME_DIR=$O/run WAYLAND_DISPLAY=mutter-rt-panel
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 MUTTER_RT_MAIN_REALTIME=1 setsid sh "$S/tools/verification/rt-test/session-shell.sh" \

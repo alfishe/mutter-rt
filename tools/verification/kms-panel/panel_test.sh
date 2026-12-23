@@ -32,7 +32,7 @@ ARG=${1:-build-o2} VT=${2:-5}
 if [ "$ARG" = system ]; then
   BUILD=; O=${3:-$S/scratch/kms-panel}
 else
-  BUILD=$(cd "$S/$ARG" 2>/dev/null && pwd || cd "$ARG" && pwd)
+  if [ -d "$S/$ARG" ]; then BUILD=$(cd "$S/$ARG" && pwd); else BUILD=$(cd "$ARG" && pwd) || exit 2; fi
   O=${3:-$BUILD/kms-panel}
 fi
 CAD=$(ls "${BUILD:-$S/build-o2}"/rt-cadence "$S"/build*/rt-cadence 2>/dev/null | head -1)
@@ -41,6 +41,11 @@ CAD=$(ls "${BUILD:-$S/build-o2}"/rt-cadence "$S"/build*/rt-cadence 2>/dev/null |
 if loginctl list-sessions --no-legend | awk '{print $1}' | while read -r s; do
      [ "$(loginctl show-session "$s" -p VTNr --value)" = "$VT" ] && echo busy; done | grep -q busy; then
   echo "VT $VT has a session: pick a free one" >&2; exit 2
+fi
+# a getty there (logind starts one when a switch lands on an empty VT)
+# holds the terminal: the session could not take it
+if systemctl is-active -q "getty@tty$VT" || systemctl is-active -q "autovt@tty$VT"; then
+  echo "VT $VT has a getty: pick another, or stop getty@tty$VT if nobody uses it" >&2; exit 2
 fi
 rm -rf "$O"; mkdir -p "$O"
 BACK=$(sed 's/tty//' /sys/class/tty/tty0/active)
@@ -65,7 +70,16 @@ sudo systemd-run --quiet --unit="$UNIT" -p PAMName=login -p User="$(id -un)" -p 
   ${MUTTER_DEBUG_KMS_SCHEDULING_PRIORITY:+-E MUTTER_DEBUG_KMS_SCHEDULING_PRIORITY=$MUTTER_DEBUG_KMS_SCHEDULING_PRIORITY} \
   /usr/bin/dbus-run-session -- /bin/sh "$T/session.sh" "$O" "$S" "$CAD" ||
   { echo "systemd-run failed" >&2; exit 2; }
-sleep 1
+# switch only to the test's own session: an empty VT would get a getty
+i=0
+while ! grep -q '^session_id ' "$O/facts" 2>/dev/null; do
+  i=$((i + 1))
+  if [ $i -gt 100 ] || ! systemctl is-active -q "$UNIT"; then
+    echo "the test session did not start (unit.log, journalctl -u $UNIT)" >&2
+    exit 2
+  fi
+  sleep 0.1
+done
 sudo chvt "$VT"
 while systemctl is-active -q "$UNIT"; do sleep 1; done
 back; trap - EXIT

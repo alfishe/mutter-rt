@@ -63,7 +63,7 @@ build).
 ## Packages
 
 The tree builds Ubuntu's packages as they are (Ubuntu's patches are applied
-in it), version `50.1-0ubuntu2.6+rt2`, in place of the system's mutter
+in it), version `50.1-0ubuntu2.6+rt3`, in place of the system's mutter
 packages. On Ubuntu 26.04 with deb-src enabled:
 
 ```sh

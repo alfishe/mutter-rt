@@ -26,6 +26,8 @@
 #              a session stopped leaves no data directory, no process;
 #              again on the installed mutter-rt package when there is one
 #   rttime     tools/verification/rt-test/rttime_test.sh (host)
+#   x11 frames tools/verification/rt-test/x11_frames_test.sh (host): a core
+#              without its X11 frames client lives on
 #
 # Run from anywhere on the test host (a GPU, docker, the builds configured:
 # docs/rt-compositor.md). The shell-ui and host checks are timing
@@ -156,5 +158,8 @@ fi
 step "rttime (host)"
 timeout 300 sh tools/verification/rt-test/rttime_test.sh build-o2 > "$G/rttime.log" 2>&1
 sum "$G/rttime.log"
+step "x11 frames (host)"
+timeout 120 sh tools/verification/rt-test/x11_frames_test.sh build-o2 > "$G/x11-frames.log" 2>&1
+sum "$G/x11-frames.log"
 step done
 echo "logs: $G"
