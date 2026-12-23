@@ -1,59 +1,90 @@
-# Mutter
+# mutter-rt for Ubuntu 26.04 LTS (GNOME 50)
 
-Mutter is a Wayland display server.
+**Branch `ubuntu-26.04`: the port of mutter-rt to Ubuntu 26.04's mutter
+50.1. Stock mutter runs GNOME Shell's JavaScript and its garbage collector
+on the thread that composites the screen, so every window waits whenever
+the shell does something. mutter-rt takes the shell off that thread:
+applications are composited in real time, the shell's panel, dock and
+overview are drawn by a process of their own.**
 
-Mutter runs on top of KMS and libinput. It
-implements the compositor side of the Wayland core protocol as well as various
-protocol extensions. It also has functionality related to running X11
-applications using Xwayland.
+The main branch (`realtime`) is mutter-rt for Ubuntu 24.04 LTS (mutter
+46); its [README](https://github.com/alfishe/mutter-rt) explains the
+design in full. This branch carries the same design, ported to mutter 50
+commit by commit, each change measured against stock 50.1 or the previous
+commit on the same machine before it went in.
 
-It contains functionality related to, among other things, window management,
-window compositing, focus tracking, workspace management, keybindings and
-monitor configuration.
+Status: experimental, work in progress. Used and tested for headless
+sessions with virtual monitors under the
+[unreal-rdp](https://github.com/alfishe/unreal-rdp) server. KMS outputs
+are tested on virtual KMS hardware in a VM.
 
-Internally it uses a fork of Cogl, a hardware acceleration abstraction library
-used to simplify usage of OpenGL pipelines, as well as a fork of Clutter, a
-scene graph and user interface toolkit.
+Base: Ubuntu's mutter `50.1-0ubuntu2.5` for 26.04 LTS, with its `debian/`
+and patches. The library keeps its name and ABI (`libmutter-18`), so the
+system's gnome-shell 50 runs on top of it unmodified.
+[gnome-shell-rt](https://github.com/alfishe/gnome-shell-rt), branch
+`ubuntu-26.04`, is the optional shell with cheaper UI frames.
 
-Mutter is used by, for example, GNOME Shell, the GNOME core user interface, and
-by  Gala, elementary OS's window manager. It can also be run standalone, using
-the  command "mutter", but just running plain mutter is only intended for
-debugging purposes.
+## What is ported
 
-## Contributing
+| Change | Effect, measured against the commit before (or stock 50.1) |
+|---|---|
+| Real-time main thread through RTKit (`MUTTER_RT_MAIN_REALTIME=1`, opt-in while the shell's JS runs in that process; the split session turns it on) | 240 Hz virtual monitor, 16 busy loops, 40 s: refreshes lost to the compositor 5-6 instead of 119-262 |
+| GNOME UI in its own process: the core composites applications without JavaScript, gnome-shell mirrors its windows and hands over its layers as DMA-BUFs | Applications under load: 2-13 missed refreshes instead of 70-84 with stock gnome-shell |
+| wl_shm buffers copied to the GPU on a worker thread (Vulkan) | Main thread CPU for 330 frames of a 4K shm client: 0.41-0.45 s instead of 1.03-1.06 s |
+| Pools of released FBOs and textures in cogl | First paint of the overview 2.2-2.4 ms instead of 2.9-3.1 ms (NVIDIA) |
+| No depth-stencil on buffers that are only blitted; old views of virtual monitors freed on a mode change | GPU memory of the UI process at 4K: 392-397 MiB instead of 684-717 MiB |
+| A write fence on screen cast DMA-BUFs for consumers without explicit sync | Remote desktop capture to encoded frame: 4.0-4.8 ms instead of 7.3-7.9 ms (NVIDIA) |
 
-To contribute, open merge requests at https://gitlab.gnome.org/GNOME/mutter.
+Measured on a laptop with an i7-11850H, Intel UHD and an NVIDIA T1200,
+with `tools/verification`.
 
-It can be useful to first look at the
-[GNOME Handbook](https://handbook.gnome.org/development.html) and the
-documentation and API references below first.
+Not ported: the 46 branch's virtual vblank (stock 50 already paces
+virtual monitors at their refresh rate, an A/B showed no gain) and its
+environment switches for A/B (this branch is compared build against
+build).
 
-## Documentation
+## Open
 
-- [Coding style and conventions](doc/coding-style.md)
-- [Git conventions](doc/git-conventions.md)
-- [Code overview](doc/code-overview.md)
-- [Building and Running](doc/building-and-running.md)
-- [Debugging](doc/debugging.md)
-- [Monitor configuration](doc/monitor-configuration.md)
-- [Multi-GPU](doc/multi-gpu.md)
+- The shell's own animations (overview open and close) have more long
+  frame intervals in the split session than with stock gnome-shell under
+  load (11-17 against 5-10 per run); the UI process is not given
+  priority over other work yet.
+- Physical monitors, VRR and X11 sessions are not checked yet.
+- Not meant for upstreaming. Ubuntu's security updates of mutter have to
+  be rebased onto the fork.
 
-## API Reference
+## Build
 
-- Meta: <https://mutter.gnome.org/meta/>
-- Clutter: <https://mutter.gnome.org/clutter/>
-- Cogl: <https://mutter.gnome.org/cogl/>
-- Mtk: <https://mutter.gnome.org/mtk/>
+On Ubuntu 26.04 with deb-src enabled:
 
-## Meetings
+```sh
+sudo apt build-dep mutter
+meson setup build -Dbuildtype=debugoptimized
+ninja -C build
+```
 
-There are [recurring meetings](https://hedgedoc.gnome.org/s/ymP_L5MUs) to
-discuss development of GNOME Shell, mutter and related components.
+The split session's wrapper, standing in for `gnome-shell` on a remote
+desktop server's PATH, is `tools/verification/rt-test/session-shell.sh`
+(its header lists its settings). `tools/verification/run_all.sh` runs
+the verification suite (conformance, mirror, shell UI, cadence, KMS in a
+VM, wl_shm copy, session).
+
+## Works best together
+
+| Project | Role |
+|---|---|
+| [unreal-rdp](https://github.com/alfishe/unreal-rdp) | The RDP server for GNOME on Wayland (Linux) |
+| [unreal-rdp-client](https://github.com/alfishe/unreal-rdp-client) | The RDP client, `urdpc` (macOS, Linux, Windows) |
+| [gnome-shell-rt](https://github.com/alfishe/gnome-shell-rt) | gnome-shell with cheaper UI frames for mutter-rt's split session (optional) |
+
+## Credits
+
+mutter is developed by the GNOME project and its contributors
+(https://gitlab.gnome.org/GNOME/mutter), and packaged for Ubuntu by the
+Debian and Ubuntu maintainers (`debian/`). Upstream mutter's README is
+[README.mutter.md](README.mutter.md), its developer documentation is in
+[doc/](doc/).
 
 ## License
 
-Mutter is distributed under the terms of the GNU General Public License,
-version 2 or later. See the [COPYING][license] file for detalis.
-
-[bug-tracker]: https://gitlab.gnome.org/GNOME/mutter/issues
-[license]: COPYING
+GPL-2.0-or-later, as mutter (see [COPYING](COPYING)).
