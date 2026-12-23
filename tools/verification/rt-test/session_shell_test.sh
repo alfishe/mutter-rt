@@ -34,6 +34,16 @@ done
 grep -q "UI process started" "$W/session.log"; check $? "the core started the UI"
 sleep 1
 [ -S "$W/$NAME-ui" ]; check $? "the UI's display socket while it runs"
+# the core gives the UI's main thread its nice level through RTKit (when
+# the host has RTKit; otherwise the core says so and this is skipped)
+UI=$(pgrep -s "$S" -f -- "--wayland-display=$NAME-ui" | head -1)
+if grep -q "UI process (pid [0-9]*) at normal priority" "$W/session.log"; then
+  echo "SKIP  the UI's nice level: $(grep -o "at normal priority.*" "$W/session.log" | head -1)"
+else
+  [ -n "$UI" ] && [ "$(ps -o ni= -p "$UI" | tr -d ' ')" = -10 ] &&
+    grep -q "UI process (pid $UI) at nice -10" "$W/session.log"
+  check $? "the UI process at nice -10 (pid $UI: $(ps -o ni= -p "${UI:-0}" | tr -d ' '))"
+fi
 # every process of the session at once, as the server stops the session it
 # started (the wrapper, the core and the UI among them)
 WRAP=$(pgrep -s "$S" -f "^sh tools/verification/rt-test/session-shell.sh" | head -1)

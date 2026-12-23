@@ -2163,6 +2163,60 @@ ui_child_setup (gpointer user_data)
 #endif
 }
 
+/*
+ * The UI process paints the shell's layers, and its animations (overview,
+ * window effects) need their frames on time too. At nice 0 against a
+ * loaded machine its paints came late: the core waits for no UI frame,
+ * but in the split every UI frame needs the UI and then the core to run,
+ * each behind the load, where stock gnome-shell needs one process. Its
+ * main thread gets nice UI_NICE through RTKit (as stock mutter's KMS
+ * thread its nice level); threads it creates later inherit it. Below the
+ * core's real-time main thread, so applications' frames still come first.
+ * Asked right after the spawn (the UI has hardly any threads yet), without
+ * blocking the core; without RTKit the UI runs at nice 0.
+ */
+#define UI_NICE -10
+
+static void
+ui_priority_cb (GObject      *source,
+                GAsyncResult *result,
+                gpointer      user_data)
+{
+  g_autoptr (GVariant) reply = NULL;
+  g_autoptr (GError) error = NULL;
+
+  reply = g_dbus_connection_call_finish (G_DBUS_CONNECTION (source), result, &error);
+  if (!reply)
+    g_message ("mutter-rt: UI process (pid %d) at normal priority: RTKit: %s",
+               GPOINTER_TO_INT (user_data), error->message);
+  else
+    g_message ("mutter-rt: UI process (pid %d) at nice %d",
+               GPOINTER_TO_INT (user_data), UI_NICE);
+}
+
+static void
+raise_ui_priority (pid_t pid)
+{
+  g_autoptr (GDBusConnection) system_bus = NULL;
+  g_autoptr (GError) error = NULL;
+
+  system_bus = g_bus_get_sync (G_BUS_TYPE_SYSTEM, NULL, &error);
+  if (!system_bus)
+    {
+      g_message ("mutter-rt: UI process at normal priority: %s", error->message);
+      return;
+    }
+  g_dbus_connection_call (system_bus,
+                          "org.freedesktop.RealtimeKit1",
+                          "/org/freedesktop/RealtimeKit1",
+                          "org.freedesktop.RealtimeKit1",
+                          "MakeThreadHighPriorityWithPID",
+                          g_variant_new ("(tti)", (guint64) pid, (guint64) pid,
+                                         (gint32) UI_NICE),
+                          NULL, G_DBUS_CALL_FLAGS_NO_AUTO_START, 2000, NULL,
+                          ui_priority_cb, GINT_TO_POINTER (pid));
+}
+
 static void
 start_ui (RtUi *ui)
 {
@@ -2195,6 +2249,8 @@ start_ui (RtUi *ui)
   ui->started_us = g_get_monotonic_time ();
   g_message ("mutter-rt: UI process started (pid %s)",
              g_subprocess_get_identifier (ui->process));
+  raise_ui_priority ((pid_t) g_ascii_strtoll (g_subprocess_get_identifier (ui->process),
+                                              NULL, 10));
   return;
 
 failed:

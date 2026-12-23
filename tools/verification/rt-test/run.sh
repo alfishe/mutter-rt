@@ -17,6 +17,12 @@
 # (CAP_SYS_NICE, RLIMIT_RTPRIO 99, RLIMIT_NICE 40: nice down to -20),
 # e.g. CORE_WRAP="chrt -r 10" for a core at the priority rtkit gives a
 # session's compositor (no rtkit in here).
+# RT_TEST_HOST_RTKIT=1: the host's RTKit instead: the host's system bus
+# socket (no AppArmor confinement: docker's profile denies D-Bus) and the
+# host's process IDs (--pid=host; RTKit looks the threads it
+# is asked about up in its /proc), e.g. for the core's RTKit requests
+# (MUTTER_RT_MAIN_REALTIME=1, the UI's nice level). The host's system
+# services see the container's clients then: give a UI a bus of its own.
 set -eu
 cd "$(dirname "$0")/../../.."
 IMG=mutter-rt-test:26.04
@@ -95,6 +101,8 @@ for v in $(env | grep -oE '^(CADENCE_[A-Z_]*|UI_WRAP|UI_SHELL_BUILD|CORE_WRAP|UI
 done
 RT=""
 [ "${RT_TEST_RTPRIO:-}" = 1 ] && RT="--cap-add SYS_NICE --ulimit rtprio=99 --ulimit nice=40"
+[ "${RT_TEST_HOST_RTKIT:-}" = 1 ] &&
+  RT="$RT --pid=host --security-opt apparmor=unconfined -v /run/dbus/system_bus_socket:/run/dbus/system_bus_socket"
 exec docker run --rm --init $RT $DEV $LIBS $ENVS --tmpfs /tmp:mode=1777 --tmpfs /run/user/1000:uid=1000,mode=700 \
   -e XDG_RUNTIME_DIR=/run/user/1000 -v "$PWD:/src" "$IMG" \
   sh -c 'mkdir -p /tmp/.X11-unix && chmod 1777 /tmp/.X11-unix && exec "$@"' sh "$@"
