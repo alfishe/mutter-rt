@@ -19,7 +19,9 @@
 # found through gnome-shell's RUNPATH must be mutter-rt's too (a private
 # mount namespace binding them, set up by whoever starts the server).
 # Environment:
-#   MUTTER_RT_BUILD        build dir (default: build-o2 next to tools/)
+#   MUTTER_RT_BUILD        build dir (default: build-o2 next to tools/; without
+#                          one, the installed mutter-rt package: /usr/bin/mutter
+#                          and its rt plugin, the system's schemas)
 #   MUTTER_RT_UI_LIBDIR    libdir for the UI gnome-shell (default: none)
 #   MUTTER_RT_MAIN_REALTIME  as for mutter-rt (default 1 here)
 #   MUTTER_RT_UI_ARGS      more arguments for the UI gnome-shell (e.g.
@@ -27,6 +29,14 @@
 set -u
 T=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 B=${MUTTER_RT_BUILD:-$T/../../../build-o2}
+CORE=$B/src/mutter PLUGIN=$B/src/compositor/plugins/librt.so SCHEMAS=$B/schemas
+if [ ! -x "$CORE" ]; then
+  # the mutter-rt package (mutter, libmutter-18-0 +rt): its plugin directory
+  PLUGIN=$(ls /usr/lib/*/mutter-18/plugins/librt.so 2>/dev/null | head -1)
+  [ -n "$PLUGIN" ] && [ -x /usr/bin/mutter ] || {
+    echo "session-shell: no mutter-rt build in $B and no mutter-rt package (librt.so)" >&2; exit 2; }
+  CORE=/usr/bin/mutter SCHEMAS=
+fi
 SHELL_BIN=/usr/bin/gnome-shell
 
 NAME= MODE=
@@ -73,9 +83,10 @@ MUTTER_RT_UI_COMMAND="env -u WAYLAND_DISPLAY -u MUTTER_RT_MAIN_REALTIME -u GSETT
 ${MUTTER_RT_UI_LIBDIR:+LD_LIBRARY_PATH=$MUTTER_RT_UI_LIBDIR} \
 MUTTER_RT_APP_WAYLAND_DISPLAY=$NAME $UI_ENV $SHELL_BIN --headless --wayland --no-x11 \
 --wayland-display=$NAME-ui${UI_MODE:+ --mode=$UI_MODE}${MUTTER_RT_UI_ARGS:+ $MUTTER_RT_UI_ARGS}"
-MUTTER_RT_MAIN_REALTIME=${MUTTER_RT_MAIN_REALTIME:-1} GSETTINGS_SCHEMA_DIR=$B/schemas \
-  MUTTER_RT_UI_COMMAND=$MUTTER_RT_UI_COMMAND \
-  "$B/src/mutter" --mutter-plugin="$B/src/compositor/plugins/librt.so" "$@" &
+# env execs the core: $! is the core's pid
+env ${SCHEMAS:+GSETTINGS_SCHEMA_DIR=$SCHEMAS} MUTTER_RT_MAIN_REALTIME=${MUTTER_RT_MAIN_REALTIME:-1} \
+  "MUTTER_RT_UI_COMMAND=$MUTTER_RT_UI_COMMAND" \
+  "$CORE" --mutter-plugin="$PLUGIN" "$@" &
 MAIN=$!
 trap 'kill $MAIN 2>/dev/null' TERM INT HUP
 wait $MAIN

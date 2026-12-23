@@ -7,11 +7,17 @@
 # nor its UI is left (what the test's bus activated is the bus's, stopped and
 # unmounted at the end). Run on the test host (a GPU, build-o2).
 #
-# usage: tools/verification/rt-test/session_shell_test.sh [BUILD]
+# usage: tools/verification/rt-test/session_shell_test.sh [BUILD | system]
+# system: the installed mutter-rt package (session-shell.sh without a build).
 # Prints PASS/FAIL lines, "all passed" or "N failed"; exit status 1 on a fail.
 set -u
 cd "$(dirname "$0")/../../.."
-B=$(cd "${1:-build-o2}" && pwd)
+if [ "${1:-}" = system ]; then
+  # no build there: session-shell.sh takes /usr/bin/mutter and its rt plugin
+  B=/nonexistent-mutter-rt-build CORE=/usr/bin/mutter
+else
+  B=$(cd "${1:-build-o2}" && pwd) CORE=$B/src/mutter
+fi
 # absolute: a relative XDG_RUNTIME_DIR is no runtime dir to Wayland (the core
 # cannot create its socket); run_all.sh passes a relative TMPDIR
 W=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/session-shell-test.XXXXXX")" && pwd)
@@ -49,14 +55,14 @@ fi
 WRAP=$(pgrep -s "$S" -f "^sh tools/verification/rt-test/session-shell.sh" | head -1)
 [ -n "$WRAP" ] && kill -TERM $(pgrep -s "$S")
 i=0
-while pgrep -s "$S" -f "$B/src/mutter|gnome-shell" > /dev/null && [ $i -lt 100 ]; do
+while pgrep -s "$S" -f "$CORE|gnome-shell" > /dev/null && [ $i -lt 100 ]; do
   i=$((i + 1)); sleep 0.1
 done
 [ -n "$WRAP" ]; check $? "the session's wrapper found and stopped"
 sleep 0.5
 [ ! -e "$W/mutter-rt-ui-data-$NAME" ]; check $? "the UI data directory is gone with the session"
 [ ! -e "$W/$NAME-ui" ] && [ ! -e "$W/$NAME-ui.lock" ]; check $? "the UI's display socket and lock are gone"
-LEFT=$(pgrep -s "$S" -f "$B/src/mutter|gnome-shell" | tr '\n' ' ')
+LEFT=$(pgrep -s "$S" -f "$CORE|gnome-shell" | tr '\n' ' ')
 [ -z "$LEFT" ]; check $? "neither core nor UI left: $LEFT"
 # the rest of the test's own process session (the bus and what it
 # activated), and their mounts in its runtime dir

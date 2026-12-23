@@ -23,7 +23,8 @@
 #   resize     tools/verification/rt-test/resize_test.py (host): a window
 #              resized every frame next to one drawing every refresh
 #   session-shell  tools/verification/rt-test/session_shell_test.sh (host):
-#              a session stopped leaves no data directory, no process
+#              a session stopped leaves no data directory, no process;
+#              again on the installed mutter-rt package when there is one
 #   rttime     tools/verification/rt-test/rttime_test.sh (host)
 #
 # Run from anywhere on the test host (a GPU, docker, the builds configured:
@@ -147,6 +148,11 @@ fi
 step "session-shell (host)"
 TMPDIR=$G timeout 300 sh tools/verification/rt-test/session_shell_test.sh build-o2 > "$G/session-shell.log" 2>&1
 sum "$G/session-shell.log"
+if ls /usr/lib/*/mutter-18/plugins/librt.so > /dev/null 2>&1; then
+  step "session-shell (installed package)"
+  TMPDIR=$G timeout 300 sh tools/verification/rt-test/session_shell_test.sh system > "$G/session-shell-pkg.log" 2>&1
+  sum "$G/session-shell-pkg.log"
+fi
 step "rttime (host)"
 timeout 300 sh tools/verification/rt-test/rttime_test.sh build-o2 > "$G/rttime.log" 2>&1
 sum "$G/rttime.log"
