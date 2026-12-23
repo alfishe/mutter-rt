@@ -3,11 +3,19 @@
 # real-time core on KMS, the GNOME UI in its own process) as the display
 # server of a real seat session, on a free virtual terminal, then back.
 #
-#   tools/verification/kms-panel/panel_test.sh [BUILD | system] [VT] [OUT]
+#   tools/verification/kms-panel/panel_test.sh [BUILD | system | stock] [VT] [OUT]
 #
 # BUILD (default build-o2) or system (the installed mutter-rt packages); VT:
 # the virtual terminal for the session (default 5, must be free); OUT: the
-# results directory (default BUILD/kms-panel or scratch/kms-panel).
+# results directory (default BUILD/kms-panel, scratch/kms-panel or
+# scratch/kms-panel-stock).
+# stock: the baseline, stock gnome-shell on the distribution's mutter as
+# one process, same runs and load. STOCK_ROOT (default scratch/stock-root)
+# holds the distribution's packages unpacked (dpkg-deb -x of libmutter,
+# gir1.2-mutter, mutter-common-bin, gnome-shell, gnome-shell-common): each
+# of its files that is installed is bind mounted over the installed one in
+# the test session only; the system stays as it is. The split session's
+# checks (real-time main thread, the UI process) do not apply there.
 # Needs: a monitor connected, passwordless sudo (systemd-run, chvt), RTKit.
 # The desktop on the current VT stays logged in; the test switches to VT and
 # back to it at the end, also when it fails or is interrupted.
@@ -29,7 +37,18 @@ set -u
 T=$(cd "$(dirname "$0")" && pwd)
 S=$(cd "$T/../../.." && pwd)
 ARG=${1:-build-o2} VT=${2:-5}
-if [ "$ARG" = system ]; then
+BINDS=
+if [ "$ARG" = stock ]; then
+  BUILD=; O=${3:-$S/scratch/kms-panel-stock}
+  R=$(cd "${STOCK_ROOT:-$S/scratch/stock-root}" 2>/dev/null && pwd) ||
+    { echo "no STOCK_ROOT (the distribution's packages unpacked)" >&2; exit 2; }
+  [ -f "$R/usr/bin/gnome-shell" ] && ls "$R"/usr/lib/*/libmutter-*.so.0.0.0 > /dev/null 2>&1 ||
+    { echo "$R: no gnome-shell or libmutter in it" >&2; exit 2; }
+  BINDS=$(cd "$R" && find . -type f | sed 's|^\.||' | while read -r f; do
+            [ -f "$f" ] && printf ' -p BindReadOnlyPaths=%s:%s' "$R$f" "$f"; done)
+  STOCK_LIBMUTTER_MD5=$(md5sum "$R"/usr/lib/*/libmutter-*.so.0.0.0 | cut -d' ' -f1)
+  export STOCK_LIBMUTTER_MD5
+elif [ "$ARG" = system ]; then
   BUILD=; O=${3:-$S/scratch/kms-panel}
 else
   if [ -d "$S/$ARG" ]; then BUILD=$(cd "$S/$ARG" && pwd); else BUILD=$(cd "$ARG" && pwd) || exit 2; fi
@@ -67,6 +86,7 @@ sudo systemd-run --quiet --unit="$UNIT" -p PAMName=login -p User="$(id -un)" -p 
   -p TTYReset=yes -p TTYVHangup=yes -p RuntimeMaxSec=300 \
   -E XDG_SESSION_TYPE=wayland -E XDG_SESSION_CLASS=user \
   -E MUTTER_RT_BUILD="${BUILD:-/nonexistent-mutter-rt-build}" -E LOAD="${LOAD:-0}" \
+  -E PANEL_MODE="$([ "$ARG" = stock ] && echo stock || echo split)" $BINDS \
   ${MUTTER_DEBUG_KMS_SCHEDULING_PRIORITY:+-E MUTTER_DEBUG_KMS_SCHEDULING_PRIORITY=$MUTTER_DEBUG_KMS_SCHEDULING_PRIORITY} \
   /usr/bin/dbus-run-session -- /bin/sh "$T/session.sh" "$O" "$S" "$CAD" ||
   { echo "systemd-run failed" >&2; exit 2; }

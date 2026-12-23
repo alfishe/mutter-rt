@@ -6,8 +6,11 @@ O = sys.argv[1]
 failed = 0
 
 
-def check(ok, what):
+def check(ok, what, skip=False):
     global failed
+    if skip:
+        print('SKIP  ' + what + ' (stock: one process, no split)')
+        return
     print(('PASS  ' if ok else 'FAIL  ') + what)
     failed += 0 if ok else 1
 
@@ -28,6 +31,7 @@ for line in read('facts').splitlines():
     elif p:
         facts[p[0]] = ' '.join(p[1:])
 log = read('mutter.log')
+stock = facts.get('mode') == 'stock'
 
 check(facts.get('session_active') == 'yes', 'the seat session became active on its VT')
 check('Segmentation fault' not in log and facts.get('core_pid', 'none') != 'none',
@@ -37,11 +41,17 @@ check(facts.get('done') is not None or 'done' in read('facts'), 'the session ran
 core_gpu = re.search(r'GPU (/dev/dri/card\d+) selected primary', log)
 check(core_gpu is not None and 'using atomic mode setting' in log,
       'the core drives KMS: %s' % (core_gpu.group(1) if core_gpu else 'no card chosen'))
+if stock:
+    # the baseline: the distribution's libmutter mapped, not the installed one
+    lib = facts.get('core_libmutter', '').split()
+    check(len(lib) == 2 and os.environ.get('STOCK_LIBMUTTER_MD5') == lib[0],
+          'stock: the core mapped the distribution\'s libmutter (%s)' % ' '.join(lib))
 check(facts.get('core_sched') in ('RR', 'FF'),
-      'the core\'s main thread real time (%s)' % facts.get('core_sched'))
+      'the core\'s main thread real time (%s)' % facts.get('core_sched'), skip=stock)
 starts = len(re.findall(r'mutter-rt: UI process started', log))
 gone = len(re.findall(r'mutter-rt: UI process gone', log))
-check(starts >= 1 and gone == 0, 'the UI started once and stayed (starts %d, gone %d)' % (starts, gone))
+check(starts >= 1 and gone == 0, 'the UI started once and stayed (starts %d, gone %d)' % (starts, gone),
+      skip=stock)
 render = None
 if core_gpu:
     card = os.path.basename(core_gpu.group(1))
@@ -50,7 +60,7 @@ if core_gpu:
 ui_gpu = re.search(r"GPU (\S+) selected primary: the mutter-rt core's", log)
 check(render is not None and ui_gpu is not None and ui_gpu.group(1) == render,
       'the UI renders on the core\'s GPU (core %s, UI %s)' %
-      (render, ui_gpu.group(1) if ui_gpu else 'its own choice'))
+      (render, ui_gpu.group(1) if ui_gpu else 'its own choice'), skip=stock)
 
 for n, mode in runs:
     summary = read('cad-%d.txt' % n)

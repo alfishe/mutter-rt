@@ -52,9 +52,18 @@ build).
   extreme load an application missed 33 of 5760 refreshes on average
   instead of 22 (stock gnome-shell: about 1000).
 - A physical monitor is checked on one laptop panel at 60 and 48 Hz; VRR
-  and external monitors are not checked yet. Under heavy CPU load (16 busy
-  loops on top of other work) the core misses refreshes on that panel
-  (10-47 in 56 s); not compared with stock GNOME on it yet.
+  and external monitors are not checked yet. Missed refreshes of a
+  60/48 Hz test client per 56 s session (four runs, mode changes between
+  them; median of three sessions, alternated, host load about 5):
+
+  | Extra load | mutter-rt split session | stock GNOME 50.1 |
+  |---|---|---|
+  | none | 20 | 21 |
+  | 16 busy loops | 63 | 170 |
+
+  Nearly all of them are the compositor's (the client committed in time).
+  On this panel the split session is as good as stock GNOME when the
+  host is idle, not better; under load it misses about a third as many.
 - GNOME 50 has no X11 session (mutter 50 has no X11 backend); X11
   applications run under Xwayland as in stock GNOME.
 - Not meant for upstreaming. Ubuntu's security updates of mutter have to
@@ -95,9 +104,10 @@ ninja -C build
 
 `tools/verification/run_all.sh` runs the verification suite (conformance, mirror, shell UI, cadence, KMS in a
 VM, wl_shm copy, session). On a machine with a monitor,
-`tools/verification/kms-panel/panel_test.sh [BUILD | system]` runs the split
-session as the display server of a seat session on a free virtual terminal
-and switches back (its header lists what it checks); run it on a quiet host.
+`tools/verification/kms-panel/panel_test.sh [BUILD | system | stock]` runs the split
+session (or stock GNOME from the distribution's packages, bind mounted in the test session only) as the
+display server of a seat session on a free virtual terminal and switches back (its header lists what it
+checks); `panel_ab.sh` alternates the two at several loads, each session waiting for a quiet host.
 
 ## Works best together
 
