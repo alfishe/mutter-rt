@@ -16,7 +16,9 @@ commit on the same machine before it went in.
 Status: experimental, work in progress. Used and tested for headless
 sessions with virtual monitors under the
 [unreal-rdp](https://github.com/alfishe/unreal-rdp) server. KMS outputs
-are tested on virtual KMS hardware in a VM.
+are tested on virtual KMS hardware in a VM, and on a laptop's built-in
+panel (Intel GPU, NVIDIA as the second GPU): the split session as a seat's
+display server, refresh rate and size changes.
 
 Base: Ubuntu's mutter `50.1-0ubuntu2.6` for 26.04 LTS, with its `debian/`
 and patches. The library keeps its name and ABI (`libmutter-18`), so the
@@ -49,14 +51,19 @@ build).
 - The UI's nice level costs the applications a little CPU share: under
   extreme load an application missed 33 of 5760 refreshes on average
   instead of 22 (stock gnome-shell: about 1000).
-- Physical monitors, VRR and X11 sessions are not checked yet.
+- A physical monitor is checked on one laptop panel at 60 and 48 Hz; VRR
+  and external monitors are not checked yet. Under heavy CPU load (16 busy
+  loops on top of other work) the core misses refreshes on that panel
+  (10-47 in 56 s); not compared with stock GNOME on it yet.
+- GNOME 50 has no X11 session (mutter 50 has no X11 backend); X11
+  applications run under Xwayland as in stock GNOME.
 - Not meant for upstreaming. Ubuntu's security updates of mutter have to
   be rebased onto the fork.
 
 ## Packages
 
 The tree builds Ubuntu's packages as they are (Ubuntu's patches are applied
-in it), version `50.1-0ubuntu2.6+rt1`, in place of the system's mutter
+in it), version `50.1-0ubuntu2.6+rt2`, in place of the system's mutter
 packages. On Ubuntu 26.04 with deb-src enabled:
 
 ```sh
@@ -87,7 +94,10 @@ ninja -C build
 ```
 
 `tools/verification/run_all.sh` runs the verification suite (conformance, mirror, shell UI, cadence, KMS in a
-VM, wl_shm copy, session).
+VM, wl_shm copy, session). On a machine with a monitor,
+`tools/verification/kms-panel/panel_test.sh [BUILD | system]` runs the split
+session as the display server of a seat session on a free virtual terminal
+and switches back (its header lists what it checks); run it on a quiet host.
 
 ## Works best together
 

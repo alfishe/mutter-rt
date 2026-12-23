@@ -26,6 +26,7 @@
 
 #include <glib.h>
 #include <glib-object.h>
+#include <sys/types.h>
 
 #include "cogl/cogl.h"
 #include "meta/meta-multi-texture.h"
@@ -40,6 +41,8 @@ G_DECLARE_FINAL_TYPE (MetaWaylandDmaBufManager, meta_wayland_dma_buf_manager,
                       META, WAYLAND_DMA_BUF_MANAGER, GObject)
 
 typedef struct _MetaWaylandDmaBufBuffer MetaWaylandDmaBufBuffer;
+
+dev_t meta_wayland_dma_buf_manager_get_main_device (MetaWaylandDmaBufManager *dma_buf_manager);
 
 MetaWaylandDmaBufManager * meta_wayland_dma_buf_manager_new (MetaWaylandCompositor  *compositor,
                                                              GError                **error);

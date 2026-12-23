@@ -1913,6 +1913,13 @@ init_default_feedback (MetaWaylandDmaBufManager *dma_buf_manager)
  *
  * Returns: (transfer full): The MetaWaylandDmaBufManager instance.
  */
+/* mutter-rt: the render node clients are told to allocate on (0: none) */
+dev_t
+meta_wayland_dma_buf_manager_get_main_device (MetaWaylandDmaBufManager *dma_buf_manager)
+{
+  return dma_buf_manager->main_device_id;
+}
+
 MetaWaylandDmaBufManager *
 meta_wayland_dma_buf_manager_new (MetaWaylandCompositor  *compositor,
                                   GError                **error)

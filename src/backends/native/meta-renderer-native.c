@@ -42,8 +42,11 @@
 #include <gbm.h>
 #include <gio/gio.h>
 #include <glib-object.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <unistd.h>
 
 #include "backends/meta-color-device.h"
@@ -2358,6 +2361,33 @@ choose_primary_gpu_unchecked (MetaBackend        *backend,
    * Check first hardware rendering devices, and if none found,
    * then software rendering devices.
    */
+  /* mutter-rt: the UI process renders on its core's GPU
+   * (MUTTER_RT_UI_MAIN_DEVICE, meta-wayland-rt-ui.c) */
+  if (g_getenv ("MUTTER_RT_UI_MAIN_DEVICE"))
+    {
+      unsigned int want_major, want_minor;
+
+      if (sscanf (g_getenv ("MUTTER_RT_UI_MAIN_DEVICE"), "%u:%u",
+                  &want_major, &want_minor) == 2)
+        {
+          for (l = gpus; l; l = l->next)
+            {
+              MetaGpuKms *gpu_kms = META_GPU_KMS (l->data);
+              struct stat st;
+
+              if (stat (meta_gpu_kms_get_file_path (gpu_kms), &st) == 0 &&
+                  major (st.st_rdev) == want_major && minor (st.st_rdev) == want_minor)
+                {
+                  g_message ("GPU %s selected primary: the mutter-rt core's",
+                             meta_gpu_kms_get_file_path (gpu_kms));
+                  return gpu_kms;
+                }
+            }
+          g_warning ("mutter-rt: the core's GPU %u:%u is not among this process's GPUs",
+                     want_major, want_minor);
+        }
+    }
+
   for (allow_sw = 0; allow_sw < 2; allow_sw++)
     {
       /* First check if one was explicitly configured. */

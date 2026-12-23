@@ -50,6 +50,22 @@ else
     grep -q "UI process (pid $UI) at nice -10" "$W/session.log"
   check $? "the UI process at nice -10 (pid $UI: $(ps -o ni= -p "${UI:-0}" | tr -d ' '))"
 fi
+# the UI renders on the core's GPU, whatever udev rules prefer for headless
+# sessions (the core passes its render node: MUTTER_RT_UI_MAIN_DEVICE); the
+# core's choice is the first one logged. No GPU (software rendering): skipped
+# (a build's core with the installed UI libraries: skipped)
+CORE_GPU=$(grep -m1 -o "GPU [^ ]* selected primary" "$W/session.log" | cut -d' ' -f2)
+UI_GPU=$(grep -o "GPU [^ ]* selected primary: the mutter-rt core's" "$W/session.log" | head -1 | cut -d' ' -f2)
+CORE_PID=$(pgrep -s "$S" -f -- "--wayland-display=$NAME( |$)" | while read -r p; do
+             case "$(readlink /proc/$p/exe)" in */mutter) echo $p;; esac; done | head -1)
+lib() { grep -m1 -o '/[^ ]*libmutter-18\.so[^ ]*' "/proc/$1/maps" 2>/dev/null; }
+if [ -z "$CORE_GPU" ]; then
+  echo "SKIP  the UI on the core's GPU: no GPU"
+elif [ -n "$UI" ] && [ -n "$CORE_PID" ] && [ "$(lib "$UI")" != "$(lib "$CORE_PID")" ]; then
+  echo "SKIP  the UI on the core's GPU: the UI runs $(lib "$UI"), the core $(lib "$CORE_PID")"
+else
+  [ "$UI_GPU" = "$CORE_GPU" ]; check $? "the UI renders on the core's GPU (core $CORE_GPU, UI ${UI_GPU:-its own choice})"
+fi
 # every process of the session at once, as the server stops the session it
 # started (the wrapper, the core and the UI among them)
 WRAP=$(pgrep -s "$S" -f "^sh tools/verification/rt-test/session-shell.sh" | head -1)
