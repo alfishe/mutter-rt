@@ -30,6 +30,7 @@ system's gnome-shell 50 runs on top of it unmodified.
 |---|---|
 | Real-time main thread through RTKit (`MUTTER_RT_MAIN_REALTIME=1`, opt-in while the shell's JS runs in that process; the split session turns it on) | 240 Hz virtual monitor, 16 busy loops, 40 s: refreshes lost to the compositor 5-6 instead of 119-262 |
 | GNOME UI in its own process: the core composites applications without JavaScript, gnome-shell mirrors its windows and hands over its layers as DMA-BUFs | Applications under load: 2-13 missed refreshes instead of 70-84 with stock gnome-shell |
+| The core gives the UI process nice -10 through RTKit | The overview's animations under load: 30-32 frames per transition instead of 11-19 (stock gnome-shell: 13-20) |
 | wl_shm buffers copied to the GPU on a worker thread (Vulkan) | Main thread CPU for 330 frames of a 4K shm client: 0.41-0.45 s instead of 1.03-1.06 s |
 | Pools of released FBOs and textures in cogl | First paint of the overview 2.2-2.4 ms instead of 2.9-3.1 ms (NVIDIA) |
 | No depth-stencil on buffers that are only blitted; old views of virtual monitors freed on a mode change | GPU memory of the UI process at 4K: 392-397 MiB instead of 684-717 MiB |
@@ -45,10 +46,9 @@ build).
 
 ## Open
 
-- The shell's own animations (overview open and close) have more long
-  frame intervals in the split session than with stock gnome-shell under
-  load (11-17 against 5-10 per run); the UI process is not given
-  priority over other work yet.
+- The UI's nice level costs the applications a little CPU share: under
+  extreme load an application missed 33 of 5760 refreshes on average
+  instead of 22 (stock gnome-shell: about 1000).
 - Physical monitors, VRR and X11 sessions are not checked yet.
 - Not meant for upstreaming. Ubuntu's security updates of mutter have to
   be rebased onto the fork.
