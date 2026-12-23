@@ -34,10 +34,13 @@
 #include <spa/pod/dynamic.h>
 #include <spa/utils/result.h>
 #include <stdint.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <unistd.h>
 
 #ifdef HAVE_NATIVE_BACKEND
 #include <drm_fourcc.h>
+#include <linux/dma-buf.h>
 #endif
 
 #include "backends/meta-screen-cast-session.h"
@@ -822,6 +825,68 @@ maybe_set_sync_points (MetaScreenCastStreamSrc *src,
 #endif /* HAVE_NATIVE_BACKEND */
 }
 
+/*
+ * mutter-rt: a consumer without explicit sync (no SPA_META_SyncTimeline on
+ * the buffer) uses a dmabuf as soon as it gets it, and drivers without
+ * implicit sync (NVIDIA) put no fence on it for the blit just queued: a
+ * consumer reading it at once, or after a guessed wait, got under load the
+ * picture the buffer had the time before (a frame several frames old shown
+ * between two new ones). cogl's native fence for the blit (taken when the
+ * framebuffer is flushed), imported into the dmabuf as its write fence,
+ * makes the buffer wait for exactly that (DMA_BUF_IOCTL_EXPORT_SYNC_FILE,
+ * poll, or the GPU's implicit sync).
+ */
+static void
+maybe_attach_write_fence (MetaScreenCastStreamSrc *src,
+                          struct spa_buffer       *spa_buffer,
+                          CoglFramebuffer         *framebuffer)
+{
+#ifdef HAVE_NATIVE_BACKEND
+  static gboolean unsupported;
+  static gboolean attached_once;
+  struct dma_buf_import_sync_file import = { .flags = DMA_BUF_SYNC_WRITE };
+  MetaScreenCastStream *stream;
+  MetaScreenCastSession *session;
+  MetaScreenCast *screen_cast;
+  MetaBackend *backend;
+  CoglContext *cogl_context;
+  g_autofd int sync_fd = -1;
+
+  if (unsupported ||
+      spa_buffer_find_meta_data (spa_buffer, SPA_META_SyncTimeline,
+                                 sizeof (struct spa_meta_sync_timeline)))
+    return;
+
+  stream = meta_screen_cast_stream_src_get_stream (src);
+  session = meta_screen_cast_stream_get_session (stream);
+  screen_cast = meta_screen_cast_session_get_screen_cast (session);
+  backend = meta_screen_cast_get_backend (screen_cast);
+  cogl_context =
+    clutter_backend_get_cogl_context (meta_backend_get_clutter_backend (backend));
+
+  /* the fence after the blit: a flush takes it */
+  cogl_framebuffer_flush (framebuffer);
+  sync_fd = cogl_context_get_latest_sync_fd (cogl_context);
+  if (sync_fd < 0)
+    return;
+
+  import.fd = sync_fd;
+  if (ioctl (spa_buffer->datas[0].fd, DMA_BUF_IOCTL_IMPORT_SYNC_FILE, &import) != 0)
+    {
+      /* a kernel without it (before 6.0) */
+      g_warning ("Screen cast: no write fence on dmabufs: %s", g_strerror (errno));
+      unsupported = TRUE;
+      return;
+    }
+  if (!attached_once)
+    {
+      attached_once = TRUE;
+      meta_topic (META_DEBUG_SCREEN_CAST,
+                  "Screen cast: write fences on dmabufs (no explicit sync)");
+    }
+#endif /* HAVE_NATIVE_BACKEND */
+}
+
 static gboolean
 do_record_frame (MetaScreenCastStreamSrc   *src,
                  MetaScreenCastRecordFlag   flags,
@@ -868,7 +933,10 @@ do_record_frame (MetaScreenCastStreamSrc   *src,
                                                                   error);
 
       if (result)
-        maybe_set_sync_points (src, spa_buffer);
+        {
+          maybe_set_sync_points (src, spa_buffer);
+          maybe_attach_write_fence (src, spa_buffer, dmabuf_fbo);
+        }
 
       return result;
     }

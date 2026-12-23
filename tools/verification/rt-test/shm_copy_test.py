@@ -14,13 +14,18 @@ of damage a frame: the recorder renegotiates its format and drops the frames
 before, so a still screen would give it none), and the monitor is recorded
 through mutter's ScreenCast API and PipeWire (gst-launch-1.0 pipewiresrc).
 Checks: the recorded frame equals the picture byte for byte (RGB), no "shm
-copy failed"/CRITICAL in the core's log, the core says it copies. Prints
+copy failed"/CRITICAL in the core's log, the core says it copies. Then the
+monitor is recorded into dmabufs (the first BGRx modifier the stream
+offers, from pw-dump) by pipewiresrc, a consumer without explicit sync:
+the core puts its write fence on them (src/backends/
+meta-screen-cast-stream-src.c, maybe_attach_write_fence). Prints
 the main thread's CPU time. Private
 runtime dir, D-Bus session, PipeWire and WirePlumber; everything started
 is stopped at the end (also on errors and signals). Exit status 1 on
 failure.
 """
 import atexit
+import json
 import os
 import shutil
 import signal
@@ -90,11 +95,34 @@ def main_thread_cpu(pid):
         return 0.0
 
 
+def record_dmabufs(name, env, node, core_log):
+    pd = subprocess.run(['pw-dump', str(node)], env=env, capture_output=True, text=True)
+    modifier = None
+    for o in json.loads(pd.stdout or '[]'):
+        for f in (o.get('info', {}).get('params', {}) or {}).get('EnumFormat', []):
+            if modifier is None and f.get('format') == 'BGRx' and 'modifier' in f:
+                modifier = f['modifier']['default']
+    if modifier is None:
+        check(False, '%s: the stream offers dmabufs' % name)
+        return
+    caps = ('video/x-raw(memory:DMABuf),format=DMA_DRM,drm-format=XR24:0x%016x' % modifier)
+    r = subprocess.run(['timeout', '20', 'gst-launch-1.0', '-q', 'pipewiresrc',
+                        'target-object=%d' % node, 'num-buffers=5', '!', caps, '!', 'fakesink'],
+                       env=env, capture_output=True, text=True)
+    check(r.returncode == 0, '%s: recorded the monitor into dmabufs (%s)' %
+          (name, r.stderr.strip()[-200:]))
+    text = open(core_log, errors='replace').read()
+    check('write fences on dmabufs (no explicit sync)' in text and
+          'no write fence on dmabufs' not in text,
+          '%s: the core puts a write fence on dmabufs of a consumer without explicit sync' % name)
+
+
 def run(name, copier):
     d = os.path.join(R, name)
     os.makedirs(os.path.join(d, 'run'), mode=0o700)
     env = dict(os.environ, XDG_RUNTIME_DIR=os.path.join(d, 'run'),
-               GSETTINGS_SCHEMA_DIR=os.path.join(BUILD, 'schemas'))
+               GSETTINGS_SCHEMA_DIR=os.path.join(BUILD, 'schemas'),
+               MUTTER_DEBUG='screen-cast')
     for k in ('DISPLAY', 'WAYLAND_DISPLAY'):
         env.pop(k, None)
     bus = subprocess.Popen(['dbus-daemon', '--session', '--nofork', '--print-address=1'],
@@ -165,6 +193,7 @@ def run(name, copier):
                         '!', 'videoconvert', '!', 'video/x-raw,format=BGRx',
                         '!', 'multifilesink', 'location=' + capture + '.%d'],
                        env=env, capture_output=True, text=True)
+    record_dmabufs(name, env, node[0], core_log)
     call(session, 'org.gnome.Mutter.ScreenCast.Session', 'Stop', None, '()')
     frames = sorted((f for f in os.listdir(d) if f.startswith('capture.raw.')),
                     key=lambda f: int(f.rsplit('.', 1)[1]))
