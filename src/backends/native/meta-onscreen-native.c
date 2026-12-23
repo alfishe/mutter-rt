@@ -2149,6 +2149,14 @@ meta_onscreen_native_is_buffer_scanout_compatible (CoglOnscreen *onscreen,
   return result == META_KMS_FEEDBACK_PASSED;
 }
 
+gboolean
+meta_onscreen_native_supports_direct_scanout (CoglOnscreen *onscreen)
+{
+  MetaOnscreenNative *onscreen_native = META_ONSCREEN_NATIVE (onscreen);
+
+  return !onscreen_native->secondary_gpu_state;
+}
+
 static void
 scanout_result_feedback (const MetaKmsFeedback *kms_feedback,
                          gpointer               user_data)

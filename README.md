@@ -18,7 +18,7 @@ sessions with virtual monitors under the
 [unreal-rdp](https://github.com/alfishe/unreal-rdp) server. KMS outputs
 are tested on virtual KMS hardware in a VM.
 
-Base: Ubuntu's mutter `50.1-0ubuntu2.5` for 26.04 LTS, with its `debian/`
+Base: Ubuntu's mutter `50.1-0ubuntu2.6` for 26.04 LTS, with its `debian/`
 and patches. The library keeps its name and ABI (`libmutter-18`), so the
 system's gnome-shell 50 runs on top of it unmodified.
 [gnome-shell-rt](https://github.com/alfishe/gnome-shell-rt), branch
@@ -56,7 +56,7 @@ build).
 ## Packages
 
 The tree builds Ubuntu's packages as they are (Ubuntu's patches are applied
-in it), version `50.1-0ubuntu2.5+rt1`, in place of the system's mutter
+in it), version `50.1-0ubuntu2.6+rt1`, in place of the system's mutter
 packages. On Ubuntu 26.04 with deb-src enabled:
 
 ```sh
