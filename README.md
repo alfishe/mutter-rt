@@ -53,9 +53,32 @@ build).
 - Not meant for upstreaming. Ubuntu's security updates of mutter have to
   be rebased onto the fork.
 
+## Packages
+
+The tree builds Ubuntu's packages as they are (Ubuntu's patches are applied
+in it), version `50.1-0ubuntu2.5+rt1`, in place of the system's mutter
+packages. On Ubuntu 26.04 with deb-src enabled:
+
+```sh
+sudo apt build-dep mutter && sudo apt install dpkg-dev fakeroot
+DEB_BUILD_OPTIONS=nocheck dpkg-buildpackage -b -uc -us
+sudo apt install ../gir1.2-mutter-18_*+rt*_amd64.deb ../libmutter-18-0_*+rt*_amd64.deb \
+    ../mutter-common_*+rt*_all.deb ../mutter-common-bin_*+rt*_amd64.deb ../mutter_*+rt*_amd64.deb
+sudo apt-mark hold gir1.2-mutter-18 libmutter-18-0 mutter-common mutter-common-bin mutter
+```
+
+Hold them: Ubuntu's mutter updates have higher versions and would replace
+them. The console desktop runs on them as on stock mutter (one process, the
+real-time main thread off). The split session's wrapper, standing in for
+`gnome-shell` on a remote desktop server's PATH, is
+`tools/verification/rt-test/session-shell.sh` (its header lists its
+settings): without a build directory it runs the installed packages. The
+whole server side is in unreal-rdp's
+[install-ubuntu-26.04.md](https://github.com/alfishe/unreal-rdp/blob/main/docs/user/install-ubuntu-26.04.md).
+
 ## Build
 
-On Ubuntu 26.04 with deb-src enabled:
+For development, on Ubuntu 26.04 with deb-src enabled:
 
 ```sh
 sudo apt build-dep mutter
@@ -63,10 +86,7 @@ meson setup build -Dbuildtype=debugoptimized
 ninja -C build
 ```
 
-The split session's wrapper, standing in for `gnome-shell` on a remote
-desktop server's PATH, is `tools/verification/rt-test/session-shell.sh`
-(its header lists its settings). `tools/verification/run_all.sh` runs
-the verification suite (conformance, mirror, shell UI, cadence, KMS in a
+`tools/verification/run_all.sh` runs the verification suite (conformance, mirror, shell UI, cadence, KMS in a
 VM, wl_shm copy, session).
 
 ## Works best together

@@ -1,3 +1,14 @@
+mutter (50.1-0ubuntu2.5+rt1) resolute; urgency=medium
+
+  * mutter-rt (https://github.com/alfishe/mutter-rt, branch ubuntu-26.04):
+    real-time main thread (opt-in), GNOME UI in its own process, wl_shm
+    copies off the main thread, cogl FBO and texture pools, no depth-stencil
+    on blit-only buffers, screen cast write fence, the UI process at nice -10.
+  * Built from this tree as it is: Ubuntu's patches are applied in it (source
+    format 1.0, empty series); the new library symbols listed.
+
+ -- mutter-rt <mutter-rt@users.noreply.github.com>  Wed, 23 Dec 2026 10:30:00 -0500
+
 mutter (50.1-0ubuntu2.5) resolute; urgency=medium
 
   * d/p/u: Fix alt-tab with sloppy/mouse window focus-mode.

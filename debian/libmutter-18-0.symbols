@@ -1311,7 +1311,7 @@ libmutter-clutter-18.so.0 libmutter-18-0 #MINVER#
  clutter_backend_get_cogl_context@Base 43.0
  clutter_backend_get_cursor@Base 50~
  clutter_backend_get_default_seat@Base 43.0
- clutter_backend_get_global_cursor_type@Base 50.1-0ubuntu3~
+ clutter_backend_get_global_cursor_type@Base 50.1-0ubuntu2.5+rt1
  clutter_backend_get_input_method@Base 43.0
  clutter_backend_get_key_focus@Base 49.0
  clutter_backend_get_pointer_sprite@Base 49.0
@@ -1580,9 +1580,13 @@ libmutter-clutter-18.so.0 libmutter-18-0 #MINVER#
  clutter_frame_clock_destroy@Base 43.0
  clutter_frame_clock_dispatch@Base 49.0
  clutter_frame_clock_driver_get_type@Base 49.0
+ clutter_frame_clock_get_cap_timeline_first_step@Base 50.1-0ubuntu2.5+rt1
+ clutter_frame_clock_get_dispatch_time_us@Base 50.1-0ubuntu2.5+rt1
+ clutter_frame_clock_get_max_render_time_debug_info@Base 50.1-0ubuntu2.5+rt1
  clutter_frame_clock_get_priority@Base 49.0
  clutter_frame_clock_get_refresh_rate@Base 43.0
  clutter_frame_clock_get_type@Base 43.0
+ clutter_frame_clock_has_timelines@Base 50.1-0ubuntu2.5+rt1
  clutter_frame_clock_inhibit@Base 43.0
  clutter_frame_clock_mode_get_type@Base 46.0
  clutter_frame_clock_new@Base 43.0
@@ -1591,10 +1595,13 @@ libmutter-clutter-18.so.0 libmutter-18-0 #MINVER#
  clutter_frame_clock_schedule_flush_update@Base 50~
  clutter_frame_clock_schedule_update@Base 43.0
  clutter_frame_clock_schedule_update_now@Base 43.0
+ clutter_frame_clock_set_cap_timeline_first_step@Base 50.1-0ubuntu2.5+rt1
  clutter_frame_clock_set_deadline_evasion@Base 47.0
  clutter_frame_clock_set_fullscreen_update_time@Base 50~
  clutter_frame_clock_set_mode@Base 46.0
  clutter_frame_clock_set_passive@Base 49.0
+ clutter_frame_clock_set_transition_estimate@Base 50.1-0ubuntu2.5+rt1
+ clutter_frame_clock_set_triple_buffering_allowed@Base 50.1-0ubuntu2.5+rt1
  clutter_frame_clock_uninhibit@Base 43.0
  clutter_frame_get_count@Base 44.0
  clutter_frame_get_expected_presentation_time@Base 50~
@@ -2012,6 +2019,7 @@ libmutter-clutter-18.so.0 libmutter-18-0 #MINVER#
  clutter_stage_is_active@Base 47.0
  clutter_stage_is_redraw_queued_on_view@Base 43.0
  clutter_stage_notify_action_implicit_grab@Base 44.0
+ clutter_stage_paint_actor_to_framebuffer@Base 50.1-0ubuntu2.5+rt1
  clutter_stage_paint_to_buffer@Base 43.0
  clutter_stage_paint_to_content@Base 43.0
  clutter_stage_paint_to_framebuffer@Base 43.0
@@ -2021,7 +2029,9 @@ libmutter-clutter-18.so.0 libmutter-18-0 #MINVER#
  clutter_stage_read_pixels@Base 43.0
  clutter_stage_schedule_update@Base 43.0
  clutter_stage_set_active@Base 47.0
+ clutter_stage_set_clear_transparent@Base 50.1-0ubuntu2.5+rt1
  clutter_stage_set_key_focus@Base 43.0
+ clutter_stage_set_redraw_hook@Base 50.1-0ubuntu2.5+rt1
  clutter_stage_view_accumulate_redraw_clip@Base 43.0
  clutter_stage_view_add_redraw_clip@Base 43.0
  clutter_stage_view_after_paint@Base 43.0
@@ -2342,6 +2352,7 @@ libmutter-cogl-18.so.0 libmutter-18-0 #MINVER#
  cogl_display_get_type@Base 46.0
  cogl_display_new@Base 43.0
  cogl_display_setup@Base 43.0
+ cogl_dma_buf_flags_get_type@Base 50.1-0ubuntu2.5+rt1
  cogl_dma_buf_handle_free@Base 43.0
  cogl_dma_buf_handle_get_bpp@Base 43.0
  cogl_dma_buf_handle_get_fd@Base 43.0
@@ -2412,6 +2423,7 @@ libmutter-cogl-18.so.0 libmutter-18-0 #MINVER#
  cogl_framebuffer_get_viewport_x@Base 43.0
  cogl_framebuffer_get_viewport_y@Base 43.0
  cogl_framebuffer_get_width@Base 43.0
+ cogl_framebuffer_get_window_rectangle@Base 50.1-0ubuntu2.5+rt1
  cogl_framebuffer_orthographic@Base 43.0
  cogl_framebuffer_perspective@Base 43.0
  cogl_framebuffer_pop_clip@Base 43.0
@@ -2468,6 +2480,7 @@ libmutter-cogl-18.so.0 libmutter-18-0 #MINVER#
  cogl_offscreen_get_type@Base 43.0
  cogl_offscreen_new_from_formats@Base 50~
  cogl_offscreen_new_with_texture@Base 43.0
+ cogl_offscreen_new_with_texture_no_depth_stencil@Base 50.1-0ubuntu2.5+rt1
  cogl_onscreen_add_frame_callback@Base 43.0
  cogl_onscreen_add_frame_info@Base 43.0
  cogl_onscreen_bind@Base 50~
@@ -2575,6 +2588,7 @@ libmutter-cogl-18.so.0 libmutter-18-0 #MINVER#
  cogl_renderer_bind_api@Base 43.0
  cogl_renderer_connect@Base 43.0
  cogl_renderer_create_dma_buf@Base 43.0
+ cogl_renderer_create_dma_buf_with_flags@Base 50.1-0ubuntu2.5+rt1
  cogl_renderer_error_get_type@Base 48.0
  cogl_renderer_error_quark@Base 43.0
  cogl_renderer_get_driver_id@Base 48.0
