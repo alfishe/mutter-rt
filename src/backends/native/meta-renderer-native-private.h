@@ -101,6 +101,7 @@ CoglFramebuffer * meta_renderer_native_create_dma_buf_framebuffer (MetaRendererN
                                                                    uint32_t            *strides,
                                                                    uint32_t            *offsets,
                                                                    uint64_t            *modifiers,
+                                                                   gboolean             depth_stencil,
                                                                    GError             **error);
 
 gboolean meta_renderer_native_pop_pending_mode_set (MetaRendererNative *renderer_native,

@@ -132,6 +132,7 @@ meta_screen_cast_get_preferred_modifier (MetaScreenCast  *screen_cast,
                                                                 &stride,
                                                                 &offset,
                                                                 NULL,
+                                                                FALSE /* a probe */,
                                                                 &error);
         }
       else
@@ -145,6 +146,7 @@ meta_screen_cast_get_preferred_modifier (MetaScreenCast  *screen_cast,
                                                                 &stride,
                                                                 &offset,
                                                                 preferred_modifier,
+                                                                FALSE /* a probe */,
                                                                 &error);
         }
       close (dmabuf_fd);
@@ -218,7 +220,8 @@ meta_screen_cast_create_dma_buf_handle (MetaScreenCast  *screen_cast,
                                         CoglPixelFormat  format,
                                         uint64_t         modifier,
                                         int              width,
-                                        int              height)
+                                        int              height,
+                                        CoglDmaBufFlags  flags)
 {
   MetaBackend *backend =
     meta_screen_cast_get_backend (screen_cast);
@@ -238,11 +241,12 @@ meta_screen_cast_create_dma_buf_handle (MetaScreenCast  *screen_cast,
   else
     n_modifiers = 1;
 
-  dmabuf_handle = cogl_renderer_create_dma_buf (cogl_renderer,
-                                                format,
-                                                &modifier, n_modifiers,
-                                                width, height,
-                                                &error);
+  dmabuf_handle = cogl_renderer_create_dma_buf_with_flags (cogl_renderer,
+                                                           format,
+                                                           &modifier, n_modifiers,
+                                                           width, height,
+                                                           flags,
+                                                           &error);
   return dmabuf_handle;
 }
 

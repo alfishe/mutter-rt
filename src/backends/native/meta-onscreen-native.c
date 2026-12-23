@@ -1437,6 +1437,7 @@ copy_shared_framebuffer_primary_gpu (CoglOnscreen                        *onscre
                                                      &stride,
                                                      &offset,
                                                      &modifier,
+                                                     TRUE,
                                                      &error);
 
   if (error)

@@ -697,6 +697,7 @@ meta_renderer_native_create_dma_buf_framebuffer (MetaRendererNative  *renderer_n
                                                  uint32_t            *strides,
                                                  uint32_t            *offsets,
                                                  uint64_t            *modifiers,
+                                                 gboolean             depth_stencil,
                                                  GError             **error)
 {
   CoglContext *cogl_context =
@@ -745,7 +746,10 @@ meta_renderer_native_create_dma_buf_framebuffer (MetaRendererNative  *renderer_n
   if (!cogl_tex)
     return NULL;
 
-  cogl_fbo = cogl_offscreen_new_with_texture (cogl_tex);
+  /* depth_stencil FALSE: only blitted to (CoglDmaBufFlags) */
+  cogl_fbo = depth_stencil ?
+    cogl_offscreen_new_with_texture (cogl_tex) :
+    cogl_offscreen_new_with_texture_no_depth_stencil (cogl_tex);
   g_object_unref (cogl_tex);
 
   if (!cogl_framebuffer_allocate (COGL_FRAMEBUFFER (cogl_fbo), error))
@@ -1058,6 +1062,7 @@ meta_renderer_native_create_dma_buf (CoglWinsys       *winsys,
                                      int               n_modifiers,
                                      int               width,
                                      int               height,
+                                     CoglDmaBufFlags   dma_buf_flags,
                                      GError          **error)
 {
   CoglRendererEGL *cogl_renderer_egl = cogl_renderer_get_winsys_data (cogl_renderer);
@@ -1141,6 +1146,8 @@ meta_renderer_native_create_dma_buf (CoglWinsys       *winsys,
                                                            strides,
                                                            offsets,
                                                            plane_modifiers,
+                                                           !(dma_buf_flags &
+                                                             COGL_DMA_BUF_FLAG_BLIT_ONLY),
                                                            error);
         if (!dmabuf_fb)
           {
@@ -1660,6 +1667,14 @@ detach_onscreens (MetaRenderer *renderer)
 
       if (META_IS_ONSCREEN_NATIVE (onscreen))
         meta_onscreen_native_detach (META_ONSCREEN_NATIVE (onscreen));
+
+      /* mutter-rt: only onscreens wait for the mode set
+       * (clear_detached_onscreens); a virtual monitor's offscreen is no
+       * part of one, and with virtual monitors only no mode set ever
+       * comes: kept here, each rebuild (a remote desktop client resized)
+       * kept a full frame of the old size for good */
+      if (!COGL_IS_ONSCREEN (onscreen))
+        continue;
 
       renderer_native->detached_onscreens =
         g_list_prepend (renderer_native->detached_onscreens,

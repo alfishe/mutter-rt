@@ -67,6 +67,21 @@ typedef struct _CoglFramebuffer CoglFramebuffer;
  */
 typedef struct _CoglDmaBufHandle CoglDmaBufHandle;
 
+/**
+ * CoglDmaBufFlags:
+ * @COGL_DMA_BUF_FLAG_NONE: as cogl_renderer_create_dma_buf()
+ * @COGL_DMA_BUF_FLAG_BLIT_ONLY: the framebuffer is only blitted to (or
+ *   drawn to without clipping): no depth and stencil buffer
+ *   (cogl_offscreen_new_with_texture_no_depth_stencil())
+ *
+ * How a DMA buffer's framebuffer is used (mutter-rt).
+ */
+typedef enum
+{
+  COGL_DMA_BUF_FLAG_NONE = 0,
+  COGL_DMA_BUF_FLAG_BLIT_ONLY = 1 << 0,
+} CoglDmaBufFlags;
+
 #define COGL_SYSTEM_ERROR (_cogl_system_error_quark ())
 
 /**

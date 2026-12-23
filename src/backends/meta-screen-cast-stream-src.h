@@ -115,6 +115,11 @@ struct _MetaScreenCastStreamSrcClass
   void (* tag_changed) (MetaScreenCastStreamSrc *src,
                         const char              *key,
                         const char              *value);
+
+  /* mutter-rt: record_to_framebuffer only blits (or draws without
+   * clipping): the stream's DMA buffers get no depth and stencil buffer
+   * (COGL_DMA_BUF_FLAG_BLIT_ONLY), 4 bytes a pixel each */
+  gboolean records_by_blit;
 };
 
 void meta_screen_cast_stream_src_close (MetaScreenCastStreamSrc *src);

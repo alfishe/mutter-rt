@@ -96,6 +96,7 @@ struct _CoglWinsysClass
                                                  int               n_modifiers,
                                                  int               width,
                                                  int               height,
+                                                 CoglDmaBufFlags   flags,
                                                  GError          **error);
 
   gboolean (*renderer_is_dma_buf_supported) (CoglWinsys   *winsys,

@@ -1129,6 +1129,7 @@ render_dma_buf_new (MetaBackend         *backend,
                                                         n_planes, fds,
                                                         strides, offsets,
                                                         plane_modifiers,
+                                                        FALSE /* blitted to (layer_fill) */,
                                                         error);
   if (!fb)
     {

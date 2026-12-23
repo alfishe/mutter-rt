@@ -230,6 +230,23 @@ cogl_renderer_create_dma_buf (CoglRenderer     *renderer,
                               GError          **error);
 
 /**
+ * cogl_renderer_create_dma_buf_with_flags: (skip)
+ *
+ * As cogl_renderer_create_dma_buf(), with @flags (mutter-rt).
+ *
+ * Returns: (nullable)(transfer full): a #CoglDmaBufHandle
+ */
+COGL_EXPORT CoglDmaBufHandle *
+cogl_renderer_create_dma_buf_with_flags (CoglRenderer     *renderer,
+                                         CoglPixelFormat   format,
+                                         uint64_t         *modifiers,
+                                         int               n_modifiers,
+                                         int               width,
+                                         int               height,
+                                         CoglDmaBufFlags   flags,
+                                         GError          **error);
+
+/**
  * cogl_renderer_is_dma_buf_supported:
  * @renderer: A #CoglRenderer
  *
