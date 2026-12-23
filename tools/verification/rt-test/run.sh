@@ -2,7 +2,7 @@
 # Runs a command in the test container with the source tree mounted:
 #   tools/verification/rt-test/run.sh [--gpu] [--ui-libs] COMMAND...
 # The build directory is build-ct/ (separate from a host build). --gpu passes
-# the first GPU (its render node, and its primary node for a headless mutter
+# a GPU (RT_TEST_RENDER_NODE, default renderD128: the first; its render node, and its primary node for a headless mutter
 # to find the render node through); with the
 # NVIDIA driver on the host, also its devices and its user space (EGL, GBM,
 # read-only from the host: it has to match the kernel module). --ui-libs
@@ -25,11 +25,12 @@ DEV=""
 if [ "${1:-}" = --gpu ]; then
   shift
   # the node's group (the host's render group, unknown in the image)
-  DEV="--device /dev/dri/renderD128 --group-add $(stat -c %g /dev/dri/renderD128)"
+  RN=${RT_TEST_RENDER_NODE:-renderD128}
+  DEV="--device /dev/dri/$RN --group-add $(stat -c %g /dev/dri/$RN)"
   # a headless mutter finds the render node through the GPU's primary node
   # and udev's database (read-only; without them, a renderer without a GPU:
   # no dmabuf). Headless, mutter does no mode setting on it.
-  CARD=$(ls /sys/class/drm/renderD128/device/drm 2>/dev/null | grep '^card' | head -1)
+  CARD=$(ls /sys/class/drm/$RN/device/drm 2>/dev/null | grep '^card' | head -1)
   [ -n "$CARD" ] && DEV="$DEV --device /dev/dri/$CARD"
   [ -d /run/udev ] && DEV="$DEV -v /run/udev:/run/udev:ro"
   if [ -e /dev/nvidiactl ]; then

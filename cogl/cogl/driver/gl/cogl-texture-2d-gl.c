@@ -57,6 +57,8 @@ cogl_texture_2d_gl_bind_egl_image (CoglTexture2D *tex_2d,
                                    tex_2d->gl_texture);
   cogl_driver_gl_clear_gl_errors (COGL_DRIVER_GL (driver));
 
+  /* its storage is the image's now: not for the pool */
+  tex_2d->gl_pool_fit = FALSE;
   GE (driver, glEGLImageTargetTexture2D (GL_TEXTURE_2D, image));
   if (cogl_driver_gl_get_gl_error (COGL_DRIVER_GL (driver)) != GL_NO_ERROR)
     {

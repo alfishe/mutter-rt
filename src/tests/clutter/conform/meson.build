@@ -44,6 +44,7 @@ clutter_conform_tests_general_tests = [
   'event-delivery',
   'color-state-transform',
   'frame-clock',
+  'gl-pool',
   'frame-clock-passive',
   'frame-clock-estimate',
   'main-loop-gate',

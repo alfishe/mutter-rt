@@ -130,6 +130,12 @@ struct _CoglContext
   gboolean have_last_offscreen_allocate_flags;
   CoglOffscreenAllocateFlags last_offscreen_allocate_flags;
 
+  /* mutter-rt: released FBOs waiting for an offscreen of their size, and
+   * released textures for a texture of theirs (driver/gl/cogl-gl-pool.h),
+   * newest first */
+  GQueue fbo_pool;
+  GQueue texture_pool;
+
   CoglList onscreen_events_queue;
   CoglList onscreen_dirty_queue;
   CoglClosure *onscreen_dispatch_idle;

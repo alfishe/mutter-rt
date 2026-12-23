@@ -35,6 +35,7 @@
 #include "cogl/cogl-profile.h"
 #include "cogl/cogl-util.h"
 #include "cogl/cogl-context-private.h"
+#include "cogl/driver/gl/cogl-gl-pool.h"
 #include "cogl/cogl-display-private.h"
 #include "cogl/cogl-renderer-private.h"
 #include "cogl/cogl-journal-private.h"
@@ -75,6 +76,16 @@ cogl_context_dispose (GObject *object)
   CoglContext *context = COGL_CONTEXT (object);
 
   cogl_context_clear_onscreen_dirty_queue (context);
+
+  /* the pools' GL objects go with the GL context */
+  while (!g_queue_is_empty (&context->fbo_pool))
+    {
+      CoglGlPoolEntry *e = g_queue_pop_head (&context->fbo_pool);
+
+      g_list_free (e->renderbuffers);
+      g_free (e);
+    }
+  g_queue_clear_full (&context->texture_pool, g_free);
 
   g_clear_object (&context->default_gl_texture_2d_tex);
 
