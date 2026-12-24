@@ -37,6 +37,7 @@ system's gnome-shell 50 runs on top of it unmodified.
 | Pools of released FBOs and textures in cogl | First paint of the overview 2.2-2.4 ms instead of 2.9-3.1 ms (NVIDIA) |
 | No depth-stencil on buffers that are only blitted; old views of virtual monitors freed on a mode change | GPU memory of the UI process at 4K: 392-397 MiB instead of 684-717 MiB |
 | A write fence on screen cast DMA-BUFs for consumers without explicit sync | Remote desktop capture to encoded frame: 4.0-4.8 ms instead of 7.3-7.9 ms (NVIDIA) |
+| Blocking atomic commits when one CRTC is active (more CRTCs, VRR: upstream's nonblocking commits) | Laptop panel, 56 s sessions: missed refreshes idle 12 instead of 16, with 16 busy loops 40 instead of 75 (earlier series 23-30 instead of 160); commit to presentation p50 25-27 ms instead of 29-49 |
 
 Measured on a laptop with an i7-11850H, Intel UHD and an NVIDIA T1200,
 with `tools/verification`.
@@ -71,6 +72,13 @@ build).
   committing after the compositor composed the refresh, mode changes.
   Panel self refresh waits are microseconds; keeping the CPUs out of deep
   idle states changed nothing.
+  The worst of them, the commit work waiting for a CPU, is gone with a
+  single monitor: the commit then programs the hardware on the
+  compositor's real-time thread, which waits in the ioctl until the flip
+  (about 1 ms per frame). The table above is from before that change.
+  Keeping the GPU at its highest frequency halves the idle misses too but
+  costs power and adds nothing on top of it; a larger deadline margin
+  (+3 ms) helps as much and adds 3 ms of latency.
 - GNOME 50 has no X11 session (mutter 50 has no X11 backend); X11
   applications run under Xwayland as in stock GNOME.
 - Not meant for upstreaming. Ubuntu's security updates of mutter have to
@@ -79,7 +87,7 @@ build).
 ## Packages
 
 The tree builds Ubuntu's packages as they are (Ubuntu's patches are applied
-in it), version `50.1-0ubuntu2.6+rt3`, in place of the system's mutter
+in it), version `50.1-0ubuntu2.6+rt4`, in place of the system's mutter
 packages. On Ubuntu 26.04 with deb-src enabled:
 
 ```sh

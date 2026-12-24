@@ -39,6 +39,8 @@
 # held open by a root process of the test's, gone with it) keeps the CPUs
 # out of idle states slower to leave than N us: for A/B of idle-state wakeup
 # latency.
+# GPU_MIN_FREQ_MHZ=N: for the session, the i915 GPU's minimum frequency
+# (gt_min_freq_mhz) at N, restored at the end.
 # LOAD=N: N busy loops (nice 0) on the host while rt-cadence runs; for A/B,
 # MUTTER_DEBUG_KMS_SCHEDULING_PRIORITY (mutter's own debug setting) reaches
 # the core.
@@ -109,8 +111,9 @@ trace_start() {
     done
     for k in \$K; do echo 1 > $TI/events/\$k/enable; done
     # when the compositor's KMS thread was woken and when it ran
-    echo 'comm == \"KMS thread\"' > $TI/events/sched/sched_wakeup/filter
-    echo 'prev_comm == \"KMS thread\" || next_comm == \"KMS thread\"' > $TI/events/sched/sched_switch/filter
+    # and the unbound kworkers (i915's commit work runs on one)
+    echo 'comm == \"KMS thread\" || comm ~ \"kworker/u*\"' > $TI/events/sched/sched_wakeup/filter
+    echo 'prev_comm == \"KMS thread\" || next_comm == \"KMS thread\" || next_comm ~ \"kworker/u*\"' > $TI/events/sched/sched_switch/filter
     echo 1 > $TI/events/sched/sched_wakeup/enable
     echo 1 > $TI/events/sched/sched_switch/enable
     echo 1 > $TI/tracing_on"
@@ -132,7 +135,9 @@ psr() {
 # what the session's buses activated outlives them (the accessibility bus's
 # daemon): the session goes as a whole
 QOS=
+GPUF= GPUF_OLD=
 back() {
+  [ -n "$GPUF" ] && echo "$GPUF_OLD" | sudo tee "$GPUF" > /dev/null
   [ -n "$QOS" ] && sudo kill "$QOS" 2>/dev/null
   [ "${TRACE:-0}" = 1 ] && trace_stop
   sudo chvt "$BACK"
@@ -145,6 +150,16 @@ back() {
 trap back EXIT
 trap 'exit 1' INT TERM
 if [ "${TRACE:-0}" = 1 ]; then trace_start || { echo "tracing could not start" >&2; exit 2; }; fi
+if [ -n "${GPU_MIN_FREQ_MHZ:-}" ]; then
+  for c in /sys/class/drm/card[0-9]*; do
+    [ -f "$c/gt_min_freq_mhz" ] && [ "$(basename "$(readlink -f "$c/device/driver")")" = i915 ] &&
+      { GPUF=$c/gt_min_freq_mhz; break; }
+  done
+  [ -n "$GPUF" ] || { echo "no i915 gt_min_freq_mhz" >&2; exit 2; }
+  GPUF_OLD=$(cat "$GPUF")
+  echo "$GPU_MIN_FREQ_MHZ" | sudo tee "$GPUF" > /dev/null || { GPUF=; exit 2; }
+  echo "gpu_min_freq_mhz $GPU_MIN_FREQ_MHZ (was $GPUF_OLD)" > "$O/gpu.txt"
+fi
 if [ -n "${CPU_LATENCY_US:-}" ]; then
   sudo python3 -c 'import os, struct, sys, time
 f = os.open("/dev/cpu_dma_latency", os.O_WRONLY)

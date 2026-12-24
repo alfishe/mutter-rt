@@ -62,6 +62,8 @@ MetaKmsUpdateFilter * meta_kms_impl_add_update_filter (MetaKmsImpl             *
 void meta_kms_impl_remove_update_filter (MetaKmsImpl         *impl,
                                          MetaKmsUpdateFilter *filter);
 
+int meta_kms_impl_count_active_crtcs (MetaKmsImpl *impl);
+
 MetaKmsUpdate * meta_kms_impl_filter_update (MetaKmsImpl       *impl,
                                              MetaKmsCrtc       *crtc,
                                              MetaKmsUpdate     *update,

@@ -1233,7 +1233,8 @@ meta_kms_impl_device_atomic_process_update (MetaKmsImplDevice *impl_device,
 
   if (meta_kms_update_get_needs_modeset (update))
     commit_flags |= DRM_MODE_ATOMIC_ALLOW_MODESET;
-  else
+  else if (!(flags & META_KMS_UPDATE_FLAG_BLOCKING) ||
+           (flags & META_KMS_UPDATE_FLAG_TEST_ONLY))
     commit_flags |= DRM_MODE_ATOMIC_NONBLOCK;
 
   if (meta_kms_update_get_page_flip_listeners (update))
@@ -1247,6 +1248,11 @@ meta_kms_impl_device_atomic_process_update (MetaKmsImplDevice *impl_device,
               commit_flags_string (commit_flags));
 
   fd = meta_kms_impl_device_get_fd (impl_device);
+  if (!(commit_flags & (DRM_MODE_ATOMIC_NONBLOCK |
+                        DRM_MODE_ATOMIC_ALLOW_MODESET |
+                        DRM_MODE_ATOMIC_TEST_ONLY)))
+    meta_kms_impl_device_set_blocking_commit_time (impl_device,
+                                                   g_get_monotonic_time ());
   ret = drmModeAtomicCommit (fd, req, commit_flags, impl_device);
   if (ret < 0)
     {

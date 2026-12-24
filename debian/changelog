@@ -1,3 +1,12 @@
+mutter (50.1-0ubuntu2.6+rt4) resolute; urgency=medium
+
+  * KMS: blocking atomic commits while one CRTC is active: the hardware is
+    programmed on the real-time KMS thread instead of a kernel worker that
+    waits for a CPU (laptop panel under load: about half the missed
+    refreshes). More CRTCs and VRR keep the nonblocking commits.
+
+ -- mutter-rt <mutter-rt@users.noreply.github.com>  Wed, 23 Dec 2026 23:00:00 -0500
+
 mutter (50.1-0ubuntu2.6+rt3) resolute; urgency=medium
 
   * X11: no crash without the frames client (its binary missing): X11

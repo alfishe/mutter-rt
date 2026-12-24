@@ -128,6 +128,9 @@ typedef struct _MetaKmsImplDevicePrivate
   int sync_file;
 
   gboolean updates_inhibited;
+
+  /* Set by a blocking commit just before its ioctl; 0 otherwise */
+  int64_t blocking_commit_time_us;
 } MetaKmsImplDevicePrivate;
 
 static void
@@ -203,6 +206,16 @@ meta_kms_impl_device_peek_crtcs (MetaKmsImplDevice *impl_device)
     meta_kms_impl_device_get_instance_private (impl_device);
 
   return priv->crtcs;
+}
+
+void
+meta_kms_impl_device_set_blocking_commit_time (MetaKmsImplDevice *impl_device,
+                                               int64_t            time_us)
+{
+  MetaKmsImplDevicePrivate *priv =
+    meta_kms_impl_device_get_instance_private (impl_device);
+
+  priv->blocking_commit_time_us = time_us;
 }
 
 GList *
@@ -1685,6 +1698,30 @@ filter_and_process (MetaKmsImplDevice *impl_device,
   return do_process (impl_device, latch_crtc, update, flags);
 }
 
+/*
+ * A nonblocking commit leaves the hardware programming to a kernel worker,
+ * which competes for a CPU with every other task and can miss the vblank it
+ * was queued for (seen 1-4.6 ms late on a loaded host). A blocking commit
+ * programs the hardware on the KMS thread itself, at its real-time priority,
+ * but keeps the thread in the ioctl until the flip (~1 ms per frame). That is
+ * free when this is the only CRTC to commit; with more, a commit to one would
+ * delay the others, so they keep the nonblocking commit. VRR stays
+ * nonblocking as well: it was not measured with a blocking commit.
+ */
+static gboolean
+should_commit_blocking (MetaKmsImpl *impl,
+                        MetaKmsCrtc *crtc)
+{
+  if (meta_kms_crtc_get_current_state (crtc)->vrr.enabled)
+    return FALSE;
+
+  return meta_kms_impl_count_active_crtcs (impl) == 1;
+}
+
+/* The kernel atomic check before a blocking commit starts to wait, as
+ * measured for the whole nonblocking ioctl (p99 ~100 µs) */
+#define BLOCKING_COMMIT_CHECK_US 100
+
 static gpointer
 crtc_frame_deadline_dispatch (MetaThreadImpl  *thread_impl,
                               gpointer         user_data,
@@ -1698,6 +1735,9 @@ crtc_frame_deadline_dispatch (MetaThreadImpl  *thread_impl,
   g_autoptr (MetaKmsFeedback) feedback = NULL;
   int64_t target_presentation_time_us = 0;
   MetaKmsUpdate *update = NULL;
+  MetaKmsUpdateFlag flags = META_KMS_UPDATE_FLAG_NONE;
+  MetaKmsImplDevicePrivate *priv =
+    meta_kms_impl_device_get_instance_private (impl_device);
   uint64_t timer_value;
   ssize_t ret;
   int64_t dispatch_time_us = 0, update_done_time_us, interval_us;
@@ -1766,14 +1806,26 @@ crtc_frame_deadline_dispatch (MetaThreadImpl  *thread_impl,
       update = g_steal_pointer (&crtc_frame->pending_update);
     }
 
+  if (should_commit_blocking (impl, crtc))
+    flags |= META_KMS_UPDATE_FLAG_BLOCKING;
+
+  priv->blocking_commit_time_us = 0;
   feedback = do_process (impl_device,
                          crtc_frame->crtc,
                          update,
-                         META_KMS_UPDATE_FLAG_NONE);
+                         flags);
 
   update_done_time_us = g_get_monotonic_time ();
   /* Calculate how long after the planned start of deadline dispatch it finished */
   interval_us = update_done_time_us - crtc_frame->deadline.expected_deadline_time_us;
+  /* A blocking commit returns only after the flip; what the deadline must
+   * cover is the time until the kernel took it */
+  if (priv->blocking_commit_time_us)
+    {
+      interval_us = priv->blocking_commit_time_us + BLOCKING_COMMIT_CHECK_US -
+                    crtc_frame->deadline.expected_deadline_time_us;
+      priv->blocking_commit_time_us = 0;
+    }
 
   if (meta_is_topic_enabled (META_DEBUG_KMS_DEADLINE))
     {

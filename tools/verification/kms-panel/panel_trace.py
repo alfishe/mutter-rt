@@ -66,7 +66,8 @@ pu = []             # (t, kind, frame, scanline, min, max) pipe A..
 commits = []        # [t_ioctl, t_ret, tid]
 wake, switch_in = [], []   # KMS thread wakeups (t, pid, comm of waker), switch-ins (t, pid)
 gpu = []            # compositor main thread request adds: (t, ctx, seqno)
-work, psr_in, psr_out = [], [], []   # optional kprobes: commit work starts, PSR idle waits
+work, psr_in, psr_out = [], [], []
+kwake, kswitch = [], []   # unbound kworkers: wakeups (t, pid, waker, cpu), switch-ins (t, pid, prev, cpu)   # optional kprobes: commit work starts, PSR idle waits
 retire = {}
 pipes = {}
 for t, name, comm, tid, cpu, rest in ev:
@@ -94,12 +95,17 @@ for t, name, comm, tid, cpu, rest in ev:
     elif name == 'psr_wait_ret':
         psr_out.append(t)
     elif name == 'sched_wakeup':
-        m = re.search(r'pid=(\d+)', rest)
-        wake.append((t, int(m.group(1)) if m else 0, comm))
+        m = re.search(r'comm=(.+?) pid=(\d+)', rest)
+        if m and m.group(1).startswith('kworker/u'):
+            kwake.append((t, int(m.group(2)), comm, cpu))
+        elif m:
+            wake.append((t, int(m.group(2)), comm))
     elif name == 'sched_switch':
-        m = re.search(r'next_comm=(.+?) next_pid=(\d+)', rest)
-        if m and m.group(1).startswith('KMS thread'):
-            switch_in.append((t, int(m.group(2))))
+        m = re.search(r'prev_comm=(.+?) prev_pid=.*next_comm=(.+?) next_pid=(\d+)', rest)
+        if m and m.group(2).startswith('KMS thread'):
+            switch_in.append((t, int(m.group(3))))
+        elif m and m.group(2).startswith('kworker/u'):
+            kswitch.append((t, int(m.group(3)), m.group(1), cpu))
     elif name == 'i915_request_add' and (tid == core if core else comm in ('mutter', 'gnome-shell')):
         m = re.search(r'ctx=(\d+), seqno=(\d+)', rest)
         if m:
@@ -204,6 +210,17 @@ def stages(c_t, start_t):
     if i >= len(work) or work[i] > start_t:
         return ''
     out = '; ioctl -> commit work %.3f ms' % ms(work[i] - c_t)
+    # the kworker that ran it: its switch-in before the work, its wakeup before that
+    ks = [k for k in kswitch if c_t <= k[0] <= work[i]]
+    if ks:
+        k = ks[-1]
+        kw = [w for w in kwake if w[1] == k[1] and c_t - 1e6 <= w[0] <= k[0]]
+        out += ' (kworker %s, on CPU %d %.3f ms after the ioctl, after %s' % (
+            k[1], k[3], ms(k[0] - c_t), k[2])
+        out += ', woken %.3f ms after the ioctl)' % ms(kw[-1][0] - c_t) if kw else ', no wakeup traced)'
+    else:
+        out += ' (kworker was running already)'
+
     j = bisect.bisect_left(psr_in, work[i])
     if j < len(psr_in) and psr_in[j] <= start_t:
         k = bisect.bisect_left(psr_out, psr_in[j])

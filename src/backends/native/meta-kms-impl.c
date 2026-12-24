@@ -20,6 +20,8 @@
 
 #include "backends/native/meta-kms-impl.h"
 
+#include "backends/native/meta-kms-crtc.h"
+#include "backends/native/meta-kms-impl-device.h"
 #include "backends/native/meta-kms-private.h"
 #include "backends/native/meta-kms-device-private.h"
 #include "backends/native/meta-kms-update-private.h"
@@ -61,6 +63,34 @@ meta_kms_impl_add_impl_device (MetaKmsImpl       *impl,
   meta_assert_in_kms_impl (meta_kms_impl_get_kms (impl));
 
   priv->impl_devices = g_list_append (priv->impl_devices, impl_device);
+}
+
+/* Counts CRTCs scanning out on every device driven by this KMS thread;
+ * leased CRTCs count too, as their commits are not ours to delay. */
+int
+meta_kms_impl_count_active_crtcs (MetaKmsImpl *impl)
+{
+  MetaKmsImplPrivate *priv = meta_kms_impl_get_instance_private (impl);
+  GList *l;
+  int n_active = 0;
+
+  meta_assert_in_kms_impl (meta_kms_impl_get_kms (impl));
+
+  for (l = priv->impl_devices; l; l = l->next)
+    {
+      MetaKmsImplDevice *impl_device = l->data;
+      GList *k;
+
+      for (k = meta_kms_impl_device_peek_crtcs (impl_device); k; k = k->next)
+        {
+          MetaKmsCrtc *crtc = k->data;
+
+          if (meta_kms_crtc_is_active (crtc) || meta_kms_crtc_is_leased (crtc))
+            n_active++;
+        }
+    }
+
+  return n_active;
 }
 
 void
