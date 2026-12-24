@@ -64,6 +64,13 @@ build).
   Nearly all of them are the compositor's (the client committed in time).
   On this panel the split session is as good as stock GNOME when the
   host is idle, not better; under load it misses about a third as many.
+  A kernel trace of the idle misses (`panel_test.sh` with `TRACE=1`,
+  `panel_trace.py`) finds them outside the compositor, the same in both:
+  the i915 commit work starting 1-3 ms after the compositor's commit (which
+  came in time), a frame's render taking 2.5 ms instead of 0.3, the client
+  committing after the compositor composed the refresh, mode changes.
+  Panel self refresh waits are microseconds; keeping the CPUs out of deep
+  idle states changed nothing.
 - GNOME 50 has no X11 session (mutter 50 has no X11 backend); X11
   applications run under Xwayland as in stock GNOME.
 - Not meant for upstreaming. Ubuntu's security updates of mutter have to

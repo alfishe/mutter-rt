@@ -17,6 +17,8 @@
 # kinds (rt-cadence/cadence_misses.py: present late = the compositor's),
 # discarded frames, the host's load before and after. Then OUT/summary.txt:
 # per arm and load the missed refreshes per session (median, each).
+# TRACE=1 (panel_test.sh's) adds per session trace-report.txt
+# (panel_trace.py: where each missed refresh was lost).
 # Functional failures of a session are in its report.txt; the comparison
 # counts sessions that ran to their end.
 set -u
@@ -48,6 +50,9 @@ while [ $r -le "$ROUNDS" ]; do
       LOAD=$L timeout 400 sh "$T/panel_test.sh" "$what" 5 "$D" > "$O/$arm-l$L-r$r.txt" 2>&1
       after=$(load1)
       cp "$O/$arm-l$L-r$r.txt" "$D/report.txt" 2>/dev/null
+      if [ -s "$D/trace.txt" ]; then
+        for n in 0 1 2 3; do python3 "$T/panel_trace.py" "$D" $n; echo; done > "$D/trace-report.txt" 2>&1
+      fi
       python3 - "$D" "$arm" "$L" "$r" "$before" "$after" "$S" >> "$O/sessions.txt" <<'EOF'
 import os, re, subprocess, sys
 D, arm, L, r, before, after, S = sys.argv[1:]

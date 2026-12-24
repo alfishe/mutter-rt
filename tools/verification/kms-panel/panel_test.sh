@@ -29,6 +29,16 @@
 # and on the core's GPU (two-GPU machines: the UI's headless backend chose
 # by udev rules for headless sessions); every mode applied and the frames
 # paced by it; no frame discarded; at most 3 missed refreshes a run.
+# TRACE=1: the kernel's side in OUT/trace.txt (ftrace in an instance of its
+# own, CLOCK_MONOTONIC like rt-cadence's log): DRM vblank events, i915 pipe
+# updates, flips, plane updates, FIFO underruns, GPU requests, the
+# compositor's KMS thread's wakeups and switches, and a kprobe
+# on the atomic ioctl (when the compositor handed a frame to the kernel);
+# the instance and the kprobe go at the end. panel_trace.py OUT reads it.
+# CPU_LATENCY_US=N: for the session, a PM QoS request (/dev/cpu_dma_latency,
+# held open by a root process of the test's, gone with it) keeps the CPUs
+# out of idle states slower to leave than N us: for A/B of idle-state wakeup
+# latency.
 # LOAD=N: N busy loops (nice 0) on the host while rt-cadence runs; for A/B,
 # MUTTER_DEBUG_KMS_SCHEDULING_PRIORITY (mutter's own debug setting) reaches
 # the core.
@@ -67,11 +77,64 @@ if systemctl is-active -q "getty@tty$VT" || systemctl is-active -q "autovt@tty$V
   echo "VT $VT has a getty: pick another, or stop getty@tty$VT if nobody uses it" >&2; exit 2
 fi
 rm -rf "$O"; mkdir -p "$O"
+O=$(cd "$O" && pwd)   # systemd's file: outputs take absolute paths only
 BACK=$(sed 's/tty//' /sys/class/tty/tty0/active)
 UNIT=mutter-rt-kms-panel-$$
+TR=/sys/kernel/tracing
+TI=$TR/instances/mutter-rt-panel-$$
+TG=mutter_rt_panel_$$
+trace_start() {
+  sudo sh -e -c "
+    echo 'p:$TG/atomic drm_mode_atomic_ioctl' >> $TR/kprobe_events
+    echo 'r:$TG/atomic_ret drm_mode_atomic_ioctl ret=\$retval' >> $TR/kprobe_events
+    # i915's commit work starting, and its wait for PSR (panel self refresh)
+    # to go idle before the pipe update (both before intel_pipe_update_start);
+    # optional: other drivers or kernels may not have them
+    K=
+    for k in 'p:$TG/commit_work i915:intel_atomic_commit_work' \
+             'p:$TG/psr_wait i915:intel_psr_wait_for_idle_locked' \
+             'r:$TG/psr_wait_ret i915:intel_psr_wait_for_idle_locked'; do
+      e=\${k#*:}; e=\${e%% *}
+      echo \"\$k\" >> $TR/kprobe_events 2>/dev/null && K=\"\$K \$e\" || true
+    done
+    mkdir $TI
+    echo mono > $TI/trace_clock
+    echo 32768 > $TI/buffer_size_kb
+    for e in drm/drm_vblank_event drm/drm_vblank_event_queued drm/drm_vblank_event_delivered \
+             i915/intel_pipe_update_start i915/intel_pipe_update_vblank_evaded \
+             i915/intel_pipe_update_end i915/intel_crtc_flip_done i915/intel_plane_update_arm \
+             i915/intel_cpu_fifo_underrun i915/intel_pch_fifo_underrun \
+             i915/i915_request_add i915/i915_request_retire $TG/atomic $TG/atomic_ret; do
+      echo 1 > $TI/events/\$e/enable
+    done
+    for k in \$K; do echo 1 > $TI/events/\$k/enable; done
+    # when the compositor's KMS thread was woken and when it ran
+    echo 'comm == \"KMS thread\"' > $TI/events/sched/sched_wakeup/filter
+    echo 'prev_comm == \"KMS thread\" || next_comm == \"KMS thread\"' > $TI/events/sched/sched_switch/filter
+    echo 1 > $TI/events/sched/sched_wakeup/enable
+    echo 1 > $TI/events/sched/sched_switch/enable
+    echo 1 > $TI/tracing_on"
+}
+trace_stop() {
+  if sudo test -d "$TI"; then
+    sudo sh -c "echo 0 > $TI/tracing_on; cat $TI/trace" > "$O/trace.txt" 2>/dev/null
+    sudo rmdir "$TI"
+  fi
+  sudo sh -c "grep '^[pr][0-9]*:$TG/' $TR/kprobe_events | cut -d' ' -f1 | cut -d: -f2 |
+              while read -r k; do echo \"-:\$k\" >> $TR/kprobe_events; done" 2>/dev/null
+  true
+}
+# PSR (panel self refresh) would change when frames reach the panel
+psr() {
+  sudo sh -c 'for d in /sys/kernel/debug/dri/*; do
+                grep -qs i915 $d/name && cat $d/i915_edp_psr_status; done' > "$O/psr.txt" 2>&1
+}
 # what the session's buses activated outlives them (the accessibility bus's
 # daemon): the session goes as a whole
+QOS=
 back() {
+  [ -n "$QOS" ] && sudo kill "$QOS" 2>/dev/null
+  [ "${TRACE:-0}" = 1 ] && trace_stop
   sudo chvt "$BACK"
   sudo systemctl stop "$UNIT" 2>/dev/null
   sudo systemctl reset-failed "$UNIT" 2>/dev/null
@@ -81,6 +144,18 @@ back() {
 }
 trap back EXIT
 trap 'exit 1' INT TERM
+if [ "${TRACE:-0}" = 1 ]; then trace_start || { echo "tracing could not start" >&2; exit 2; }; fi
+if [ -n "${CPU_LATENCY_US:-}" ]; then
+  sudo python3 -c 'import os, struct, sys, time
+f = os.open("/dev/cpu_dma_latency", os.O_WRONLY)
+os.write(f, struct.pack("i", int(sys.argv[1])))
+print(os.getpid(), flush=True)
+time.sleep(600)' "$CPU_LATENCY_US" > "$O/qos.pid" 2>&1 &
+  for i in $(seq 50); do [ -s "$O/qos.pid" ] && break; sleep 0.1; done
+  QOS=$(head -1 "$O/qos.pid")
+  case "$QOS" in (*[!0-9]*|'') echo "no PM QoS request: $(cat "$O/qos.pid")" >&2; exit 2;; esac
+  echo "cpu_latency_us $CPU_LATENCY_US" > "$O/qos.txt"
+fi
 sudo systemd-run --quiet --unit="$UNIT" -p PAMName=login -p User="$(id -un)" -p TTYPath=/dev/tty$VT \
   -p StandardInput=tty -p StandardOutput=file:"$O/unit.log" -p StandardError=file:"$O/unit.log" \
   -p TTYReset=yes -p TTYVHangup=yes -p RuntimeMaxSec=300 \
@@ -101,6 +176,7 @@ while ! grep -q '^session_id ' "$O/facts" 2>/dev/null; do
   sleep 0.1
 done
 sudo chvt "$VT"
+[ "${TRACE:-0}" = 1 ] && ( sleep 15; psr ) &
 while systemctl is-active -q "$UNIT"; do sleep 1; done
 back; trap - EXIT
 python3 "$T/panel_report.py" "$O"
