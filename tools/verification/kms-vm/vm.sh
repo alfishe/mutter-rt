@@ -27,6 +27,9 @@ S=$(cd "$T/../../.." && pwd)
 B=$(cd "$1" && pwd); shift
 K=${KMS_VM_KERNEL:-/boot/vmlinuz-$(uname -r)}
 [ -r "$K" ] || { echo "kms-vm: kernel image $K not readable (KMS_VM_KERNEL)"; exit 2; }
+# absolute: vng looks for the image's modules from its path (a relative one
+# finds none, builds no initramfs and the guest panics mounting its root)
+K=$(cd "$(dirname "$K")" && pwd)/$(basename "$K")
 # vng splits its command at spaces: the command and the environment go in a
 # file of their own, in BUILD (the guest sees it there)
 J=$B/kms-vm.job
