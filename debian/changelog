@@ -1,3 +1,14 @@
+mutter (50.1-0ubuntu2.6+rt5) resolute; urgency=medium
+
+  * The hot corner follows the core pointer's motion: it no longer opens the
+    overview when the pointer goes up the screen's edge onto the panel, nor
+    again when the overview closes, and pushing against it works.
+  * A client asking for the keyboard while the seat has none (a remote
+    desktop session replaced) gets the key repeat settings once there is one
+    again; no criticals.
+
+ -- mutter-rt <mutter-rt@users.noreply.github.com>  Thu, 24 Dec 2026 21:48:53 -0500
+
 mutter (50.1-0ubuntu2.6+rt4) resolute; urgency=medium
 
   * KMS: blocking atomic commits while one CRTC is active: the hardware is
