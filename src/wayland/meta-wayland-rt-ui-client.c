@@ -40,6 +40,7 @@
 #include "backends/meta-stage-view-private.h"
 #include "backends/meta-virtual-monitor.h"
 #include "clutter/clutter-mutter.h"
+#include "clutter/clutter-seat-private.h"
 #include "cogl/cogl-egl.h"
 #include "common/meta-cogl-drm-formats.h"
 #ifdef HAVE_NATIVE_BACKEND
@@ -2448,6 +2449,10 @@ u_window_menu (void *data, struct mutter_rt_ui_v1 *ui, uint32_t window_id,
   schedule_modal_answer (c);
 }
 
+static void u_pointer_origin (void *data, struct mutter_rt_ui_v1 *ui,
+                              wl_fixed_t x, wl_fixed_t y,
+                              wl_fixed_t dx, wl_fixed_t dy);
+
 static const struct mutter_rt_ui_v1_listener ui_listener = {
   .keybinding = u_keybinding,
   .overlay_key = u_overlay_key,
@@ -2457,6 +2462,7 @@ static const struct mutter_rt_ui_v1_listener ui_listener = {
   .content_dmabuf = u_content_dmabuf,
   .content_color = u_content_color,
   .content_none = u_content_none,
+  .pointer_origin = u_pointer_origin,
 };
 
 /* ---- input from the core (2e) ---- */
@@ -2481,6 +2487,34 @@ static uint64_t
 now_us (void)
 {
   return (uint64_t) g_get_monotonic_time ();
+}
+
+static void
+set_pointer_position (Client *c,
+                      double  x,
+                      double  y)
+{
+  MetaBackend *backend = meta_context_get_backend (c->context);
+
+  /* no motion, no event */
+  clutter_seat_init_pointer_position (meta_backend_get_default_seat (backend),
+                                      (float) x, (float) y);
+}
+
+/* the motion behind the pointer's position (hot corners): done here as the
+ * core's pointer did it; wl_pointer's position is the one that counts */
+static void
+u_pointer_origin (void *data, struct mutter_rt_ui_v1 *ui,
+                  wl_fixed_t x, wl_fixed_t y, wl_fixed_t dx, wl_fixed_t dy)
+{
+  Client *c = data;
+
+  if (!c->pointer_layer || !c->vpointer)
+    return;
+  set_pointer_position (c, wl_fixed_to_double (x), wl_fixed_to_double (y));
+  clutter_virtual_input_device_notify_relative_motion (c->vpointer, now_us (),
+                                                       wl_fixed_to_double (dx),
+                                                       wl_fixed_to_double (dy));
 }
 
 static void
@@ -2550,6 +2584,12 @@ p_enter (void *data, struct wl_pointer *pointer, uint32_t serial,
 
   c->pointer_layer = layer_for_surface (c, surface);
   c->pointer_serial = serial;
+  /* The UI's pointer waited elsewhere (p_leave): the way from there is no
+   * motion of the user's, it must not run into a barrier (it opened the
+   * overview from the left edge). The real one follows: pointer_origin */
+  if (c->pointer_layer && c->vpointer)
+    set_pointer_position (c, c->pointer_layer->rect.x + wl_fixed_to_double (sx),
+                          c->pointer_layer->rect.y + wl_fixed_to_double (sy));
   pointer_to (c, sx, sy);
   update_cursor (c);
 }
@@ -2875,7 +2915,8 @@ registry_global (void *data, struct wl_registry *registry, uint32_t name,
   Client *c = data;
 
   if (strcmp (interface, mutter_rt_ui_v1_interface.name) == 0 && !c->ui)
-    c->ui = wl_registry_bind (registry, name, &mutter_rt_ui_v1_interface, 1);
+    c->ui = wl_registry_bind (registry, name, &mutter_rt_ui_v1_interface,
+                              MIN (version, 2));
   else if (strcmp (interface, wl_compositor_interface.name) == 0 && !c->wl_compositor)
     c->wl_compositor = wl_registry_bind (registry, name, &wl_compositor_interface,
                                          MIN (version, 4));

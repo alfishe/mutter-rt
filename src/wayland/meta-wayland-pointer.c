@@ -61,6 +61,7 @@
 #include "wayland/meta-wayland-popup.h"
 #include "wayland/meta-wayland-private.h"
 #include "wayland/meta-wayland-rt-layer.h"
+#include "wayland/meta-wayland-rt-ui.h"
 #include "wayland/meta-wayland-seat.h"
 #include "wayland/meta-wayland-surface-private.h"
 
@@ -641,6 +642,8 @@ meta_wayland_pointer_update (MetaWaylandPointer *pointer,
       !clutter_event_get_event_sequence (event))
     {
       repick_for_event (pointer, event);
+      meta_wayland_rt_ui_pointer_motion (compositor, pointer->focus_surface,
+                                         event);
 
       if (event_type == CLUTTER_ENTER || event_type == CLUTTER_LEAVE)
         {
@@ -1019,6 +1022,10 @@ meta_wayland_pointer_set_focus (MetaWaylandPointer *pointer,
 
   if (pointer->focus_surface == surface)
     return;
+
+  meta_wayland_rt_ui_pointer_focus_changed (
+    meta_wayland_seat_get_compositor (
+      meta_wayland_input_device_get_seat (input_device)));
 
   pointer->last_rel_x = -FLT_MAX;
   pointer->last_rel_y = -FLT_MAX;

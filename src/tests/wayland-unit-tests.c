@@ -965,6 +965,29 @@ toplevel_suspended (void)
 }
 
 static void
+seat_keyboard_disabled (void)
+{
+  MetaBackend *backend = meta_context_get_backend (test_context);
+  ClutterSeat *seat = meta_backend_get_default_seat (backend);
+  g_autoptr (ClutterVirtualInputDevice) virtual_keyboard = NULL;
+  MetaWaylandTestClient *wayland_test_client;
+
+  virtual_keyboard =
+    clutter_seat_create_virtual_device (seat, CLUTTER_KEYBOARD_DEVICE);
+  wayland_test_client =
+    meta_wayland_test_client_new (test_context, "seat-keyboard-disabled");
+
+  wait_for_sync_point (0);
+  g_clear_object (&virtual_keyboard);
+
+  wait_for_sync_point (1);
+  virtual_keyboard =
+    clutter_seat_create_virtual_device (seat, CLUTTER_KEYBOARD_DEVICE);
+
+  meta_wayland_test_client_finish (wayland_test_client);
+}
+
+static void
 on_before_tests (void)
 {
   MetaWaylandCompositor *compositor =
@@ -1045,6 +1068,8 @@ init_tests (void)
                    toplevel_show_states);
   g_test_add_func ("/wayland/toplevel/suspended",
                    toplevel_suspended);
+  g_test_add_func ("/wayland/seat/keyboard-disabled",
+                   seat_keyboard_disabled);
 }
 
 int

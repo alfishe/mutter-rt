@@ -4,6 +4,13 @@ set -u
 . "$1"
 T=$S/tools/verification/kms-vm
 sh "$T/vkms.sh" create rt "$OUTPUTS" "$CONNECTED" || exit 2
+# QEMU's PS/2 mouse out of the way: under load it now and then reported a
+# motion of its own and put the pointer into the hot corner (the overview
+# opened again) or onto the second monitor (new windows opened there). The
+# tests bring their own pointers
+for d in /sys/bus/serio/drivers/psmouse/serio*; do
+  [ -e "$d" ] && basename "$d" > /sys/bus/serio/drivers/psmouse/unbind
+done
 # sd-login (libsystemd) reads the session's state from /run (tmpfs in the
 # guest): an active seat0 session "dummy" of root; the D-Bus side of it is
 # the runner's mocked logind

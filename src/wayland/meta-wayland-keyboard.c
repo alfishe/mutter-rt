@@ -486,6 +486,12 @@ static void
 notify_key_repeat_for_resource (MetaWaylandKeyboard *keyboard,
                                 struct wl_resource  *keyboard_resource)
 {
+  /* mutter-rt: a client may ask for the keyboard right after the seat lost it
+   * (a remote desktop session replaced: its keyboard goes, the next one
+   * comes). No settings then: told once the keyboard is enabled again */
+  if (!keyboard->settings)
+    return;
+
   if (wl_resource_get_version (keyboard_resource) >= WL_KEYBOARD_REPEAT_INFO_SINCE_VERSION)
     {
       gboolean repeat;
@@ -569,6 +575,9 @@ meta_wayland_keyboard_enable (MetaWaylandKeyboard *keyboard)
                     G_CALLBACK (on_kbd_a11y_mask_changed), keyboard);
 
   meta_wayland_keyboard_take_keymap (keyboard, meta_backend_get_keymap (backend));
+
+  /* the resources handed out while there was no keyboard */
+  notify_key_repeat (keyboard);
 
   meta_wayland_keyboard_set_focus (keyboard, seat->input_focus);
 }

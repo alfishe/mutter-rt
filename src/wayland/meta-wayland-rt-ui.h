@@ -33,6 +33,13 @@ void meta_wayland_rt_ui_init (MetaWaylandCompositor *compositor);
  * core runs no keybindings of its own) */
 gboolean meta_wayland_rt_ui_is_modal (MetaWaylandCompositor *compositor);
 
+/* a pointer motion or crossing, once the pointer's focus follows it: tells
+ * the UI the motion behind the position on its layers (its barriers) */
+void meta_wayland_rt_ui_pointer_motion (MetaWaylandCompositor *compositor,
+                                        MetaWaylandSurface    *focus_surface,
+                                        const ClutterEvent    *event);
+void meta_wayland_rt_ui_pointer_focus_changed (MetaWaylandCompositor *compositor);
+
 /* the window menu is the UI's: TRUE when it has been sent there */
 gboolean meta_wayland_rt_ui_show_window_menu (MetaDisplay *display,
                                               MetaWindow  *window,

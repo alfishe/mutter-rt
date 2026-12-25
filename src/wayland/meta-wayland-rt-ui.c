@@ -172,6 +172,10 @@ struct _RtUi
   gulong overlay_key_id;
   GHashTable *content;           /* window id -> RtContent */
   guint content_flush_id;
+
+  /* the pointer's last position; its focus changed since the last motion */
+  graphene_point_t pointer_pos;
+  gboolean pointer_entered;
 };
 
 static void schedule_flush (RtUi *ui);
@@ -1487,6 +1491,66 @@ meta_wayland_rt_ui_is_modal (MetaWaylandCompositor *compositor)
   RtUi *ui = rt_ui_from_compositor (compositor);
 
   return ui && ui->modal_handler;
+}
+
+/* The motion behind the pointer's position, for the shell's barriers: its
+ * hot corner takes a motion across the barrier or pushed against it, and
+ * wl_pointer tells the UI neither where a pointer that comes onto its layer
+ * came from nor how far it was pushed against the screen's edge. */
+void
+meta_wayland_rt_ui_pointer_motion (MetaWaylandCompositor *compositor,
+                                   MetaWaylandSurface    *focus_surface,
+                                   const ClutterEvent    *event)
+{
+  RtUi *ui = rt_ui_from_compositor (compositor);
+  graphene_point_t from;
+  double dx, dy, dx_constrained, dy_constrained;
+  gboolean entered, held = FALSE;
+  float x, y;
+
+  if (!ui)
+    return;
+  from = ui->pointer_pos;
+  entered = ui->pointer_entered;
+  clutter_event_get_coords (event, &x, &y);
+  ui->pointer_pos = GRAPHENE_POINT_INIT (x, y);
+  if (clutter_event_type (event) != CLUTTER_MOTION)
+    return;
+  ui->pointer_entered = FALSE;
+  if (!ui->ui_resource || !focus_surface || !focus_surface->resource ||
+      wl_resource_get_client (focus_surface->resource) !=
+      wl_resource_get_client (ui->ui_resource) ||
+      wl_resource_get_version (ui->ui_resource) <
+      MUTTER_RT_UI_V1_POINTER_ORIGIN_SINCE_VERSION)
+    return;
+
+  if (clutter_event_get_relative_motion (event, &dx, &dy, NULL, NULL,
+                                         &dx_constrained, &dy_constrained))
+    {
+      held = (ABS (dx - dx_constrained) > 0.01 ||
+              ABS (dy - dy_constrained) > 0.01);
+    }
+  else
+    {
+      dx = x - from.x;
+      dy = y - from.y;
+    }
+  if (!entered && !held)
+    return;
+  mutter_rt_ui_v1_send_pointer_origin (ui->ui_resource,
+                                       wl_fixed_from_double (from.x),
+                                       wl_fixed_from_double (from.y),
+                                       wl_fixed_from_double (dx),
+                                       wl_fixed_from_double (dy));
+}
+
+void
+meta_wayland_rt_ui_pointer_focus_changed (MetaWaylandCompositor *compositor)
+{
+  RtUi *ui = rt_ui_from_compositor (compositor);
+
+  if (ui)
+    ui->pointer_entered = TRUE;
 }
 
 /* ---- keybindings (2e) ---- */

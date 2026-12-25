@@ -103,6 +103,8 @@ reproducible with `check.sh`):
 - **Input without the UI on the path.** Keys and pointer go to the
   focused application directly. Only events on the UI's reactive areas,
   and the shell's key bindings, are delivered to the UI.
+  The UI also gets the motion behind the pointer's position, so the hot
+  corner works as in a stock session (pushed against or flicked into).
 - **A stopped UI stops only the decorations.** When the UI process is
   stopped, crashes or stops answering, applications keep their frames
   and input. The core restarts the UI.

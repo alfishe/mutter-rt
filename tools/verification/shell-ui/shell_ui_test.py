@@ -1138,6 +1138,60 @@ def hide_done_checks(patches):
     ev('(() => { const k = %s; if (k) k.active = true; return true; })()' % UI_JS_KEEP)
 
 
+def hot_corner_check(session):
+    """The top left hot corner follows the core pointer's motion: pushed
+    against, it opens the overview; the way along the screen's edge does not,
+    nor does the pointer resting there when the overview closes. (The UI's
+    pointer jumps from where it waited while the core's was on a window.)"""
+    if not ev('!!(Main.layoutManager.hotCorners[0] && Main.layoutManager.hotCorners[0]._pressureBarrier)'):
+        log('  hot corner: none (the setting, or a panel elsewhere)')
+        return
+
+    def move(x, y, n=1):
+        for _ in range(n):
+            session.NotifyPointerMotionRelative(float(x), float(y))
+            time.sleep(0.012)
+
+    def away():
+        # from the corner (whatever the pointer's position was) onto the
+        # desktop, then the overview closed
+        move(-100000, -100000)
+        move(400, 300)
+        time.sleep(1)
+        ev('Main.overview.hide()')
+        converge('hot corner: the overview closed, the pointer away', 10, lambda c, u: not u['overview'])
+        time.sleep(1)
+
+    def visible(after=1.0):
+        time.sleep(after)
+        return ev('Main.overview.visible')
+
+    # twice: the UI's pointer waits elsewhere only once the core's has left it
+    for i in range(2):
+        away()
+        move(-10, 0, 45)   # to the left edge, no further than pushing it there
+        move(0, -10, 28)   # up it, onto the panel, not to the corner
+        check(visible() is False, 'hot corner: up the left edge onto the panel, the overview stays closed %d' % i)
+    away()
+    move(-10, -7.5, 40)    # into the corner, nothing left to push
+    check(visible() is False, 'hot corner: reached slowly, the overview stays closed')
+    move(-10, -10, 20)     # pushed on
+    check(visible() is True, 'hot corner: pushed against, the overview opens (pointer %s)' %
+          ev('global.get_pointer().slice(0, 2)'))
+    for i in range(3):
+        ev('Main.overview.hide()')
+        check(visible(1.5) is False, 'hot corner: closed with the pointer in the corner, it stays closed %d' % i)
+        ev('Main.overview.show()')
+        check(visible(1.5) is True, 'hot corner: opened again, the pointer still there %d' % i)
+    away()
+    move(-400, -300)       # one fast motion from the desktop, nothing left to push
+    check(visible() is True, 'hot corner: one fast motion into it opens the overview')
+    away()
+    # the clicks below pass the corner on their way
+    ev("new imports.gi.Gio.Settings({schema_id: 'org.gnome.desktop.interface'})"
+       ".set_boolean('enable-hot-corners', false)")
+
+
 def ui_js_checks():
     """mutter-rt's changes to the shell's JS: on, each one off when the
     shell's code differs, the deferred teardown of the overview and its
@@ -2179,6 +2233,7 @@ try:
         return s
 
     session = rd_session()
+    hot_corner_check(session)
     pos = ev('(() => { const a = Main.panel.statusArea.activities;'
              ' const [x, y] = a.get_transformed_position();'
              ' const [w, h] = a.get_transformed_size();'
