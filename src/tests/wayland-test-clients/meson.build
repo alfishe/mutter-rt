@@ -58,6 +58,9 @@ wayland_test_clients = [
     ],
   },
   {
+    'name': 'seat-keyboard-disabled',
+  },
+  {
     'name': 'service-client',
     'extra_sources': [
       built_dbus_sources['meta-dbus-service-channel'],
