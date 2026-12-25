@@ -1212,9 +1212,15 @@ meta_x11_display_init_frames_client (MetaX11Display *x11_display)
   const char *display_name;
 
   display_name = get_display_name (x11_display->display);
-  x11_display->frames_client_cancellable = g_cancellable_new ();
   x11_display->frames_client = meta_frame_launch_client (x11_display,
                                                          display_name);
+  /* mutter-rt: no frames client (its binary missing: a build run outside
+   * its build directory) is no reason to crash in g_subprocess_wait_async
+   * (glib without its argument checks): X11 windows go without server side
+   * decorations, as meta_frame_launch_client warned */
+  if (!x11_display->frames_client)
+    return;
+  x11_display->frames_client_cancellable = g_cancellable_new ();
   g_subprocess_wait_async (x11_display->frames_client,
                            x11_display->frames_client_cancellable,
                            on_frames_client_died, x11_display);

@@ -113,6 +113,12 @@ reproducible with `check.sh`):
 - **Real-time main thread.** Through RTKit, with a soft CPU-time budget
   that drops back to normal scheduling instead of the hard limit killing
   the session.
+- **Blocking KMS commits on a single monitor.** With one active CRTC the
+  KMS thread programs the hardware itself, at its real-time priority,
+  instead of leaving it to a kernel worker that waits for a CPU (on a
+  loaded laptop panel, GNOME 50 port: missed refreshes 40 instead of 75
+  per 56 s, idle 12 instead of 16). More monitors and VRR keep the
+  nonblocking commits.
 - **wl_shm off the main thread.** Shared-memory buffers of clients are
   copied to the GPU on a worker thread, not in the commit on the main
   thread.

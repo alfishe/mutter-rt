@@ -117,6 +117,9 @@ GList * meta_kms_impl_device_peek_connectors (MetaKmsImplDevice *impl_device);
 
 GList * meta_kms_impl_device_peek_crtcs (MetaKmsImplDevice *impl_device);
 
+void meta_kms_impl_device_set_blocking_commit_time (MetaKmsImplDevice *impl_device,
+                                                    int64_t            time_us);
+
 GList * meta_kms_impl_device_peek_planes (MetaKmsImplDevice *impl_device);
 
 gboolean meta_kms_impl_device_has_cursor_plane_for (MetaKmsImplDevice *impl_device,

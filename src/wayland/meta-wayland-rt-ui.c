@@ -34,6 +34,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/sysmacros.h>
 #include <unistd.h>
 #include <glib/gstdio.h>
 #ifdef __linux__
@@ -2019,6 +2020,31 @@ restart_cb (gpointer user_data)
   return G_SOURCE_REMOVE;
 }
 
+/* The UI renders on the core's GPU: its buffers are the core's to show. On
+ * its own the UI's headless backend picks a GPU by udev rules for headless
+ * sessions (a remote desktop server's: the GPU that encodes), and on a
+ * machine with two GPUs a core on the other one's outputs (a laptop's panel
+ * on the integrated GPU) dropped the UI's connection within a second of
+ * every start. The core's render node, the one its linux-dmabuf feedback
+ * names, goes to the UI as MUTTER_RT_UI_MAIN_DEVICE=MAJOR:MINOR. */
+static void
+set_ui_main_device (RtUi                *ui,
+                    GSubprocessLauncher *launcher)
+{
+  MetaWaylandCompositor *compositor = meta_context_get_wayland_compositor (ui->context);
+  g_autofree char *value = NULL;
+  dev_t device;
+
+  g_subprocess_launcher_unsetenv (launcher, "MUTTER_RT_UI_MAIN_DEVICE");
+  if (!compositor || !compositor->dma_buf_manager)
+    return;
+  device = meta_wayland_dma_buf_manager_get_main_device (compositor->dma_buf_manager);
+  if (!device)
+    return;
+  value = g_strdup_printf ("%u:%u", major (device), minor (device));
+  g_subprocess_launcher_setenv (launcher, "MUTTER_RT_UI_MAIN_DEVICE", value, TRUE);
+}
+
 static void
 schedule_restart (RtUi *ui)
 {
@@ -2108,6 +2134,7 @@ start_ui (RtUi *ui)
   g_subprocess_launcher_take_fd (launcher, fd, 3);
   g_subprocess_launcher_setenv (launcher, "MUTTER_RT_CORE_SOCKET", "3", TRUE);
   g_subprocess_launcher_unsetenv (launcher, "MUTTER_RT_UI_COMMAND");
+  set_ui_main_device (ui, launcher);
   g_subprocess_launcher_set_child_setup (launcher, ui_child_setup, NULL, NULL);
   ui->process = g_subprocess_launcher_spawnv (launcher,
                                               (const char * const *) ui->command,

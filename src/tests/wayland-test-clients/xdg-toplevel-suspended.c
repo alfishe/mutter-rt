@@ -190,6 +190,37 @@ test_obstructed_clone (WaylandDisplay *display)
   wait_for_no_state (surface, XDG_TOPLEVEL_STATE_SUSPENDED);
 }
 
+static void
+test_delayed_map (WaylandDisplay *display)
+{
+  g_autoptr (WaylandSurface) surface = NULL;
+
+  g_debug ("Testing suspended state when the first buffer comes late");
+
+  surface = wayland_surface_new (display, __func__, 100, 100, 0xffffffff);
+  surface->manual_paint = TRUE;
+  wl_surface_commit (surface->wl_surface);
+  while (!surface->last_serial)
+    wayland_display_dispatch (display);
+
+  /* Longer than the suspend timeout (3 s) by a wide enough margin: the
+   * compositor must not try to suspend a window never shown (it logged a
+   * critical, fatal in the test) */
+  g_usleep (6 * G_USEC_PER_SEC);
+  wl_display_roundtrip (display->display);
+  g_assert_false (g_hash_table_contains (surface->pending_state,
+                                         GUINT_TO_POINTER (XDG_TOPLEVEL_STATE_SUSPENDED)));
+
+  surface->manual_paint = FALSE;
+  wayland_surface_paint (surface);
+  wait_for_window_shown (display, surface->wl_surface);
+  g_assert_false (wayland_surface_has_state (surface,
+                                             XDG_TOPLEVEL_STATE_SUSPENDED));
+
+  xdg_toplevel_set_minimized (surface->xdg_toplevel);
+  wait_for_state (surface, XDG_TOPLEVEL_STATE_SUSPENDED);
+}
+
 int
 main (int    argc,
       char **argv)
@@ -206,6 +237,7 @@ main (int    argc,
   test_workspace_changes (display);
   test_obstructed (display);
   test_obstructed_clone (display);
+  test_delayed_map (display);
 
   return EXIT_SUCCESS;
 }

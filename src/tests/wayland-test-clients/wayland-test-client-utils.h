@@ -81,6 +81,10 @@ typedef struct _WaylandSurface
 
   uint32_t color;
   gboolean is_opaque;
+
+  /* the test draws with wayland_surface_paint, not every configure */
+  gboolean manual_paint;
+  uint32_t last_serial;
 } WaylandSurface;
 
 #define WAYLAND_TYPE_SURFACE (wayland_surface_get_type ())
@@ -112,6 +116,8 @@ gboolean wayland_surface_has_state (WaylandSurface          *surface,
                                     enum xdg_toplevel_state  state);
 
 void wayland_surface_set_opaque (WaylandSurface *surface);
+
+void wayland_surface_paint (WaylandSurface *surface);
 
 void draw_surface (WaylandDisplay    *display,
                    struct wl_surface *surface,

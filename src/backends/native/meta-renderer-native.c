@@ -42,9 +42,12 @@
 #include <gbm.h>
 #include <gio/gio.h>
 #include <glib-object.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/sysmacros.h>
 #include <unistd.h>
+#include <xf86drm.h>
 
 #include "backends/meta-cursor-tracker-private.h"
 #include "backends/meta-gles3.h"
@@ -2210,6 +2213,33 @@ meta_renderer_native_unset_modes (MetaRendererNative *renderer_native)
   post_mode_set_updates (renderer_native);
 }
 
+/* mutter-rt: whether a GPU is the device MAJOR:MINOR names, by any of its
+ * nodes: mutter 46 opens a GPU's primary node (cardN), the core names its
+ * render node (renderDN) */
+static gboolean
+gpu_kms_is_device (MetaGpuKms *gpu_kms,
+                   const char *major_minor)
+{
+  const char *path = meta_gpu_kms_get_file_path (gpu_kms);
+  unsigned int device_major, device_minor;
+  drmDevicePtr device = NULL;
+  gboolean found = FALSE;
+  int i;
+
+  if (sscanf (major_minor, "%u:%u", &device_major, &device_minor) != 2)
+    return FALSE;
+  if (drmGetDeviceFromDevId (makedev (device_major, device_minor), 0, &device) != 0)
+    return FALSE;
+  for (i = 0; i < DRM_NODE_MAX; i++)
+    {
+      if ((device->available_nodes & (1 << i)) &&
+          g_strcmp0 (device->nodes[i], path) == 0)
+        found = TRUE;
+    }
+  drmFreeDevice (&device);
+  return found;
+}
+
 static MetaGpuKms *
 choose_primary_gpu_unchecked (MetaBackend        *backend,
                               MetaRendererNative *renderer_native)
@@ -2222,6 +2252,27 @@ choose_primary_gpu_unchecked (MetaBackend        *backend,
    * Check first hardware rendering devices, and if none found,
    * then software rendering devices.
    */
+  /* mutter-rt: the UI process renders on its core's GPU
+   * (MUTTER_RT_UI_MAIN_DEVICE, meta-wayland-rt-ui.c) */
+  if (g_getenv ("MUTTER_RT_UI_MAIN_DEVICE"))
+    {
+      const char *main_device = g_getenv ("MUTTER_RT_UI_MAIN_DEVICE");
+
+      for (l = gpus; l; l = l->next)
+        {
+          MetaGpuKms *gpu_kms = META_GPU_KMS (l->data);
+
+          if (gpu_kms_is_device (gpu_kms, main_device))
+            {
+              g_message ("GPU %s selected primary: the mutter-rt core's",
+                         meta_gpu_kms_get_file_path (gpu_kms));
+              return gpu_kms;
+            }
+        }
+      g_warning ("mutter-rt: the core's GPU %s is not among this process's GPUs",
+                 main_device);
+    }
+
   for (allow_sw = 0; allow_sw < 2; allow_sw++)
   {
     /* First check if one was explicitly configured. */

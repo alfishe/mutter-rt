@@ -119,6 +119,9 @@ typedef struct _MetaKmsImplDevicePrivate
 
   gboolean sync_file_retrieved;
   int sync_file;
+
+  /* Set by a blocking commit just before its ioctl; 0 otherwise */
+  int64_t blocking_commit_time_us;
 } MetaKmsImplDevicePrivate;
 
 static void
@@ -194,6 +197,16 @@ meta_kms_impl_device_peek_crtcs (MetaKmsImplDevice *impl_device)
     meta_kms_impl_device_get_instance_private (impl_device);
 
   return priv->crtcs;
+}
+
+void
+meta_kms_impl_device_set_blocking_commit_time (MetaKmsImplDevice *impl_device,
+                                               int64_t            time_us)
+{
+  MetaKmsImplDevicePrivate *priv =
+    meta_kms_impl_device_get_instance_private (impl_device);
+
+  priv->blocking_commit_time_us = time_us;
 }
 
 GList *
@@ -1302,6 +1315,10 @@ queue_result_feedback (MetaKmsImplDevice *impl_device,
     }
 }
 
+/* The kernel atomic check before a blocking commit starts to wait, as
+ * measured for the whole nonblocking ioctl (p99 ~100 us) */
+#define BLOCKING_COMMIT_CHECK_US 100
+
 static MetaKmsFeedback *
 do_process (MetaKmsImplDevice *impl_device,
             MetaKmsCrtc       *latch_crtc,
@@ -1369,19 +1386,27 @@ do_process (MetaKmsImplDevice *impl_device,
         }
     }
 
+  priv->blocking_commit_time_us = 0;
   process_start_us = g_get_monotonic_time ();
   feedback = klass->process_update (impl_device, update, flags);
 
   if (!(flags & META_KMS_UPDATE_FLAG_TEST_ONLY) && latch_crtc &&
       meta_kms_feedback_get_result (feedback) == META_KMS_FEEDBACK_PASSED)
     {
+      int64_t submitted_us = g_get_monotonic_time ();
+
+      /* A blocking commit returns only after the flip; what the deadline
+       * must cover is the time until the kernel took it */
+      if (priv->blocking_commit_time_us)
+        submitted_us = priv->blocking_commit_time_us + BLOCKING_COMMIT_CHECK_US;
+
       /* The frame clock records the "flip" time when the update is posted to
        * this thread. Add the synchronous process_update() duration to the
        * fixed margin reserved for work after a nonblocking submission. */
       meta_kms_crtc_notify_submission_duration (latch_crtc,
-                                               g_get_monotonic_time () -
-                                               process_start_us);
+                                               submitted_us - process_start_us);
     }
+  priv->blocking_commit_time_us = 0;
 
   if (meta_kms_feedback_get_result (feedback) != META_KMS_FEEDBACK_PASSED &&
       crtc_frame)
@@ -1402,6 +1427,26 @@ do_process (MetaKmsImplDevice *impl_device,
                                GUINT_TO_POINTER (changes), NULL);
     }
   return feedback;
+}
+
+/*
+ * A nonblocking commit leaves the hardware programming to a kernel worker,
+ * which competes for a CPU with every other task and can miss the vblank it
+ * was queued for (seen 1-4.6 ms late on a loaded host). A blocking commit
+ * programs the hardware on the KMS thread itself, at its real-time priority,
+ * but keeps the thread in the ioctl until the flip (~1 ms per frame). That is
+ * free when this is the only CRTC to commit; with more, a commit to one would
+ * delay the others, so they keep the nonblocking commit. VRR stays
+ * nonblocking as well: it was not measured with a blocking commit.
+ */
+static gboolean
+should_commit_blocking (MetaKmsImpl *impl,
+                        MetaKmsCrtc *crtc)
+{
+  if (meta_kms_crtc_get_current_state (crtc)->vrr.enabled)
+    return FALSE;
+
+  return meta_kms_impl_count_active_crtcs (impl) == 1;
 }
 
 static gpointer
@@ -1435,6 +1480,9 @@ crtc_frame_deadline_dispatch (MetaThreadImpl  *thread_impl,
   feedback = do_process (impl_device,
                          crtc_frame->crtc,
                          g_steal_pointer (&crtc_frame->pending_update),
+                         should_commit_blocking (meta_kms_impl_device_get_impl (impl_device),
+                                                 crtc_frame->crtc) ?
+                         META_KMS_UPDATE_FLAG_BLOCKING :
                          META_KMS_UPDATE_FLAG_NONE);
   if (meta_kms_feedback_did_pass (feedback))
     crtc_frame->deadline.is_deadline_page_flip = TRUE;

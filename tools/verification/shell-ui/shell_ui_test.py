@@ -257,6 +257,8 @@ STATE_JS = r'''
     F: !f ? 0 : f.constructor.$gtype.name == 'MetaWindowMirror' ? f.get_id() : -1,
     S: global.display.sort_windows_by_stacking(wins).map(w => w.get_id()),
     overview: Main.overview.visible,
+    pointer: global.get_pointer().slice(0, 2),
+    corners: Main.layoutManager.hotCorners.map(c => c ? [c._x, c._y, c._entered] : null),
     infs: Main.layoutManager.monitors.map(m => m.inFullscreen),
     panel: Main.layoutManager.panelBox.visible,
     // bottom to top, with the UI's own windows (marked by a leading '+')
@@ -394,8 +396,10 @@ def converge(what, timeout=8, extra=None):
         if not d and extra:
             try:
                 if not extra(c, u):
-                    d = ['condition not met: core K %s; shell K %s empty %s, stack %s, %s' % (
+                    d = ['condition not met: core K %s; shell K %s empty %s, stack %s, overview %s, '
+                         'pointer %s, hot corners %s, %s' % (
                         c['K'], u['K'], u['empty'], u.get('stack'),
+                        u['overview'], u.get('pointer'), u.get('corners'),
                         ', '.join('%s ws %s' % (w['title'], w['ws']) for w in u['W']))]
             except (KeyError, IndexError, TypeError) as e:
                 d = ['condition: %r' % e]
