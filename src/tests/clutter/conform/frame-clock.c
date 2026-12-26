@@ -838,6 +838,94 @@ frame_clock_notify_ready (void)
   clutter_frame_clock_destroy (frame_clock);
 }
 
+typedef struct _FutureTimeTest
+{
+  GMainLoop *main_loop;
+  int64_t frame_time_us;
+  gboolean timed_out;
+} FutureTimeTest;
+
+static ClutterFrameResult
+future_time_frame (ClutterFrameClock *frame_clock,
+                   ClutterFrame      *frame,
+                   gpointer           user_data)
+{
+  FutureTimeTest *test = user_data;
+  ClutterFrameInfo frame_info;
+
+  test->frame_time_us = g_get_monotonic_time ();
+
+  /* presented at once and without vsync, as a virtual monitor's */
+  init_frame_info (&frame_info, test->frame_time_us);
+  clutter_frame_clock_notify_presented (frame_clock, &frame_info);
+  g_main_loop_quit (test->main_loop);
+
+  return CLUTTER_FRAME_RESULT_PENDING_PRESENTED;
+}
+
+static const ClutterFrameListenerIface future_time_listener_iface = {
+  .frame = future_time_frame,
+};
+
+static gboolean
+future_time_timeout (gpointer user_data)
+{
+  FutureTimeTest *test = user_data;
+
+  test->timed_out = TRUE;
+  g_main_loop_quit (test->main_loop);
+
+  return G_SOURCE_CONTINUE;
+}
+
+/* A frame asked for at a time (a client's commit timer) comes then, also on a
+ * monitor without vsync times: before the refresh after the last frame, and
+ * after it. */
+static void
+frame_clock_future_time_without_vsync (void)
+{
+  const int64_t delays_us[] = { 0, refresh_interval_us / 2,
+                                refresh_interval_us + 50,
+                                5 * refresh_interval_us };
+  FutureTimeTest test = { 0 };
+  ClutterFrameClock *frame_clock;
+  guint timeout_id;
+  size_t i;
+
+  test.main_loop = g_main_loop_new (NULL, FALSE);
+  frame_clock = clutter_frame_clock_new (refresh_rate,
+                                         0,
+                                         NULL,
+                                         &future_time_listener_iface,
+                                         &test);
+  timeout_id = g_timeout_add_seconds (5, future_time_timeout, &test);
+
+  clutter_frame_clock_schedule_update (frame_clock);
+  g_main_loop_run (test.main_loop);
+  g_assert_false (test.timed_out);
+
+  for (i = 0; i < G_N_ELEMENTS (delays_us); i++)
+    {
+      int64_t target_us = test.frame_time_us + delays_us[i];
+
+      clutter_frame_clock_add_future_time (frame_clock, target_us);
+
+      /* a frame of the refresh before may come first */
+      do
+        {
+          g_main_loop_run (test.main_loop);
+          g_assert_false (test.timed_out);
+        }
+      while (test.frame_time_us < target_us);
+
+      g_assert_cmpint (test.frame_time_us, <, target_us + G_USEC_PER_SEC / 2);
+    }
+
+  g_source_remove (timeout_id);
+  clutter_frame_clock_destroy (frame_clock);
+  g_main_loop_unref (test.main_loop);
+}
+
 CLUTTER_TEST_SUITE (
   CLUTTER_TEST_UNIT ("/frame-clock/schedule-update", frame_clock_schedule_update)
   CLUTTER_TEST_UNIT ("/frame-clock/immediate-present", frame_clock_immediate_present)
@@ -849,4 +937,5 @@ CLUTTER_TEST_SUITE (
   CLUTTER_TEST_UNIT ("/frame-clock/reschedule-on-idle", frame_clock_reschedule_on_idle)
   CLUTTER_TEST_UNIT ("/frame-clock/destroy-signal", frame_clock_destroy_signal)
   CLUTTER_TEST_UNIT ("/frame-clock/notify-ready", frame_clock_notify_ready)
+  CLUTTER_TEST_UNIT ("/frame-clock/future-time-without-vsync", frame_clock_future_time_without_vsync)
 )

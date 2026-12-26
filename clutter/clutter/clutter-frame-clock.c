@@ -1434,6 +1434,18 @@ clutter_frame_clock_schedule_update_later (ClutterFrameClock *frame_clock,
 
       g_warn_if_fail (next_presentation_time_us != -1);
 
+      if (next_presentation_time_us == 0)
+        {
+          /* No presentation time to predict from (a virtual monitor presents
+           * without vsync, or nothing was measured yet): a frame then counts
+           * as presented when it is dispatched, so dispatch at the target.
+           * Extrapolating from 0 put the update as far ahead again as the
+           * clock's time is: no frame until something else asked for one.
+           */
+          ready_time_us = MAX (next_update_time_us, target_us);
+          break;
+        }
+
       if (next_presentation_time_us >= target_us)
         {
           clutter_frame_clock_schedule_update (frame_clock);
